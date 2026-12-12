@@ -13,3 +13,5 @@ Primeira versão pública.
 - Configurações por módulo, iniciar com o macOS e oferta de conexão com o Claude Code na primeira execução.
 - `make install`, `make demo` e CI no GitHub Actions.
 - `AGENTS.md`, `CLAUDE.md` e a skill `new-module` (com template) para desenvolver com agentes de IA.
+
+[0.1.0]: https://github.com/silash00/Notchinho/releases/tag/v0.1.0

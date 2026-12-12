@@ -69,14 +69,25 @@ Cada módulo pode ser ligado ou desligado em **Settings → Modules**.
 ## Requisitos
 
 - macOS 14 (Sonoma) ou mais novo
-- Xcode 26 ou mais novo (para compilar)
-- [Homebrew](https://brew.sh) para instalar as ferramentas de build:
+- Para compilar: Xcode 26 ou mais novo e [Homebrew](https://brew.sh) para instalar as ferramentas de build:
 
 ```sh
 brew install xcodegen cmake
 ```
 
 ## Instalação
+
+### Baixar o app pronto
+
+Baixe o `Notchinho-<versão>.zip` da [página de releases](https://github.com/silash00/Notchinho/releases/latest), descompacte e mova o `Notchinho.app` para `/Applications`.
+
+O app é assinado localmente (ad-hoc), sem notarização da Apple, então o macOS bloqueia a primeira abertura. Para liberar, tente abrir uma vez e depois vá em **Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim**. Outra opção é rodar no Terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Notchinho.app
+```
+
+### Compilar do código-fonte
 
 ```sh
 git clone https://github.com/silash00/Notchinho.git
