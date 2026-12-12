@@ -42,7 +42,7 @@ Notchinho/
   Views/                 NotchView (shape, ears, islands), HomeView (open panel, card style)
   Settings/              AppSettings, launch at login, Settings window
   Debug/                 DEBUG-only: --snapshot, --demo, debug notifications
-Scripts/                 icon generator, mediaremote-adapter build (pinned commit)
+Scripts/                 mediaremote-adapter build (pinned commit)
 Vendor/                  built by `make vendor` (gitignored)
 ```
 

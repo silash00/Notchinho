@@ -197,7 +197,7 @@ Os tokens do dia vêm dos registros locais do Claude Code (`~/.claude/projects`)
 | `Notchinho/Views/` | Forma do notch, ilhas e o painel aberto |
 | `Notchinho/Debug/` | Só na versão de debug: `--demo`, `--snapshot` e comandos de teste |
 | `Config/` | Assinatura e bundle ID (`Local.xcconfig` opcional, fora do Git) |
-| `Scripts/` | Geração do ícone e build do adaptador de mídia |
+| `Scripts/` | Build do adaptador de mídia |
 
 O `project.yml` é a fonte da verdade: o `Notchinho.xcodeproj`, o `Info.plist` e o arquivo de entitlements são gerados pelo XcodeGen.
 
@@ -225,14 +225,6 @@ As imagens em `docs/images/` são geradas pela própria interface do app, com da
 
 ```sh
 make demo
-```
-
-### Ícone
-
-O ícone é desenhado em código por `Scripts/make-icon.swift`:
-
-```sh
-swift Scripts/make-icon.swift Notchinho/Assets.xcassets/AppIcon.appiconset
 ```
 
 ## Contribuindo
