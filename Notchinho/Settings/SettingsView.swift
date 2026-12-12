@@ -23,7 +23,9 @@ private struct GeneralSettingsView: View {
             Section("Startup") {
                 Toggle("Launch at login", isOn: Binding(
                     get: { launchStatus == .enabled || launchStatus == .requiresApproval },
-                    set: setLaunchAtLogin
+                    // A closure, not `set: setLaunchAtLogin`: passing the method reference
+                    // crashes the Swift 6.2 compiler (Xcode 26) while reabstracting it.
+                    set: { setLaunchAtLogin($0) }
                 ))
                 if launchStatus == .requiresApproval {
                     Text("Approve Notchinho in System Settings → General → Login Items.")
