@@ -1,0 +1,165 @@
+import AppKit
+import SwiftUI
+
+/// Creates one notch controller per display, starts the modules and routes islands
+/// to the primary display.
+@MainActor
+final class NotchManager {
+    static let shared = NotchManager()
+
+    private var controllers: [CGDirectDisplayID: NotchWindowController] = [:]
+    private let islands = IslandQueue()
+    private var liveActivities: [String: (activity: LiveActivity, priority: Int)] = [:]
+    private var screenObserver: NSObjectProtocol?
+
+    /// The highest-priority live activity, shown beside the closed notch.
+    private var liveActivity: LiveActivity? {
+        liveActivities.values.max { $0.priority < $1.priority }?.activity
+    }
+
+    private func refreshLiveActivity() {
+        primary?.show(liveActivity: liveActivity)
+    }
+
+    private init() {}
+
+    func start() {
+        islands.canPresent = { [weak self] in
+            self?.primary?.viewModel.state != .open
+        }
+        islands.onChange = { [weak self] island in
+            self?.primary?.show(island: island)
+        }
+        islands.defaultDuration = { AppSettings.shared.islandDuration }
+        AppSettings.shared.onDisplaysChanged = { [weak self] in
+            self?.rebuildControllers()
+        }
+
+        rebuildControllers()
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rebuildControllers() }
+        }
+
+        ModuleRegistry.shared.start(context: ModuleContext(
+            showIsland: { [weak self] island in
+                self?.show(island)
+            },
+            dismissIsland: { [weak self] id in
+                self?.islands.dismiss(id: id)
+            },
+            showLiveActivity: { [weak self] activity, priority in
+                self?.liveActivities[activity.id] = (activity, priority)
+                self?.refreshLiveActivity()
+            },
+            clearLiveActivity: { [weak self] id in
+                self?.liveActivities[id] = nil
+                self?.refreshLiveActivity()
+            }
+        ))
+
+        showWelcomeOnFirstLaunch()
+    }
+
+    // MARK: - Islands
+
+    func show(_ island: Island) {
+        islands.enqueue(island)
+    }
+
+    #if DEBUG
+    func showTestIsland() {
+        let samples: [Island] = [
+            Island(symbol: "calendar", tint: .orange, title: "Design review", subtitle: "Starts in 5 min"),
+            Island(symbol: "music.note", tint: .pink, title: "Now playing", subtitle: "Some song — Some artist"),
+            Island(symbol: "battery.100percent.bolt", tint: .green, title: "Fully charged", subtitle: "100%"),
+        ]
+        show(samples.randomElement()!)
+    }
+    #endif
+
+    func togglePrimary() {
+        primary?.toggle()
+    }
+
+    func closePrimary() {
+        primary?.close()
+    }
+
+    private func showWelcomeOnFirstLaunch() {
+        let key = "didShowWelcome"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        show(Island(symbol: "sparkles", tint: .yellow,
+                    title: "Notchinho is running", subtitle: "Hover the notch to open it", duration: 6))
+    }
+
+    #if DEBUG
+    func handleDebugCommand(_ command: String) {
+        let parts = command.split(separator: ":").map(String.init)
+        switch parts.first {
+        case "island": showTestIsland()
+        case "hover-enter": primary?.onHoverChange?(true)
+        case "hover-leave": primary?.onHoverChange?(false)
+        case "toggle": togglePrimary()
+        case "settings": NSApp.activate(); NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        case "media-demo", "media-pause", "media-clear":
+            guard let media = ModuleRegistry.shared.module(id: "media") as? MediaModule else { return }
+            let artwork = NSWorkspace.shared.icon(forFile: "/System/Applications/Music.app")
+            let track = NowPlaying(title: "Midnight City", artist: "M83", album: "Hurry Up, We're Dreaming",
+                                   artwork: artwork, bundleIdentifier: "com.apple.Music",
+                                   isPlaying: parts.first == "media-demo", duration: 243, elapsed: 61,
+                                   timestamp: Date(), playbackRate: 1)
+            media.debugInject(parts.first == "media-clear" ? nil : track)
+        case "battery":
+            // battery:<percent>:<plugged 0|1>
+            guard parts.count == 3, let percent = Int(parts[1]),
+                  let battery = ModuleRegistry.shared.module(id: "battery") as? BatteryModule else { return }
+            let plugged = parts[2] == "1"
+            battery.apply(BatteryStatus(percent: percent, isPluggedIn: plugged, isCharging: plugged && percent < 100,
+                                        isCharged: plugged && percent >= 100, minutesRemaining: nil))
+        default: break
+        }
+    }
+    #endif
+
+    // MARK: - Displays
+
+    /// The display with a physical notch, else the main display.
+    private var primaryScreen: NSScreen? {
+        NSScreen.screens.first(where: \.hasNotch) ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private var primary: NotchWindowController? {
+        primaryScreen?.displayID.flatMap { controllers[$0] }
+    }
+
+    private func rebuildControllers() {
+        controllers.values.forEach { $0.teardown() }
+        controllers.removeAll()
+
+        let screens = AppSettings.shared.showOnAllDisplays ? NSScreen.screens : [primaryScreen].compactMap { $0 }
+        for screen in screens {
+            guard let id = screen.displayID else { continue }
+            controllers[id] = NotchWindowController(screen: screen)
+        }
+
+        if let primary {
+            primary.onHoverChange = { [weak self] hovering in
+                notchLog.notice("hover \(hovering ? "enter" : "leave", privacy: .public)")
+                hovering ? self?.islands.pauseCountdown() : self?.islands.resumeCountdown()
+            }
+            primary.onClosed = { [weak self] in
+                self?.islands.presentNextIfPossible()
+            }
+            primary.show(liveActivity: liveActivity)
+            primary.show(island: islands.current)
+        }
+        // The new windows start closed and not hovered: release anything that was waiting.
+        islands.resumeCountdown()
+        islands.presentNextIfPossible()
+    }
+}

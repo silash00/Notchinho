@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (Debug + Release)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Install build tools
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list cmake >/dev/null 2>&1 || brew install cmake
+
+      - name: Build media adapter and generate project
+        run: make project
+
+      # No Config/Local.xcconfig on CI, so the app is signed ad-hoc (see Config/Signing.xcconfig).
+      - name: Build Debug
+        run: |
+          xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Debug \
+            -derivedDataPath build.noindex -destination 'platform=macOS' build
+
+      - name: Build Release
+        run: |
+          xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Release \
+            -derivedDataPath build.noindex -destination 'platform=macOS' build
+
+      - name: Upload Release app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Notchinho-${{ github.sha }}
+          path: build.noindex/Build/Products/Release/Notchinho.app
+          if-no-files-found: error
+          retention-days: 14

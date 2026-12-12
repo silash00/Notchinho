@@ -1,0 +1,8 @@
+// Copy to Config/Local.xcconfig (not committed) and fill in your Team ID.
+// Find it in Xcode → Settings → Accounts, or in the "Apple Development" certificate.
+CODE_SIGN_IDENTITY = Apple Development
+DEVELOPMENT_TEAM = ABCDE12345
+
+// Optional: your own bundle ID, if your team can't use com.silash00.Notchinho.
+// (It's a different app to macOS: separate settings and permissions.)
+// PRODUCT_BUNDLE_IDENTIFIER = com.example.Notchinho

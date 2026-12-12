@@ -1,0 +1,229 @@
+#if DEBUG
+import AppKit
+import SwiftUI
+
+/// `Notchinho --demo <dir>` renders README screenshots with made-up data (no real
+/// calendar, sessions or usage) and quits. Favourite apps come from the
+/// `-apps.favorites` launch argument, so nothing is saved.
+@MainActor
+enum DemoRenderer {
+    static func runIfRequested() -> Bool {
+        let args = CommandLine.arguments
+        guard let flag = args.firstIndex(of: "--demo"), args.indices.contains(flag + 1) else { return false }
+        let dir = URL(fileURLWithPath: args[flag + 1], isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let artwork = Self.artwork()
+        loadDemoData(artwork: artwork)
+
+        // Panel open with every module.
+        let open = model(state: .open)
+        if let hero = image(Scene(model: open, height: open.openSize.height + 60)) {
+            save(Grid(images: [hero], columns: 1, cell: hero.size, padding: 0), to: dir, name: "hero")
+        }
+
+        // Islands.
+        let islands: [Island] = [
+            {
+                var island = Island(symbol: "hand.raised.fill", tint: .orange, title: "Allow Bash?",
+                                    subtitle: "notchinho · Bash: Run the test suite", duration: .infinity, priority: .high)
+                island.actions = [IslandAction(title: "Deny") {}, IslandAction(title: "Allow", role: .primary) {}]
+                island.needsAttention = true
+                return island
+            }(),
+            Island(symbol: "music.note", image: artwork, tint: artwork.accentColor ?? .pink, title: "Midnight City",
+                   subtitle: "M83 — Hurry Up, We're Dreaming"),
+            {
+                var island = Island(symbol: "calendar", tint: .blue, title: "Design review",
+                                    subtitle: "Starts in 5 minutes · 15:30", priority: .high)
+                island.actions = [IslandAction(title: "Join", role: .primary) {}]
+                return island
+            }(),
+            Island(symbol: AirPodsModule.symbol(forProductID: 0x2024), title: "AirPods Pro",
+                   subtitle: "L 85% · R 90% · Case 60%"),
+            Island(symbol: "checkmark.circle.fill", tint: .green, title: "Claude finished · notchinho",
+                   subtitle: "All 42 tests passed and the app is installed."),
+            Island(symbol: "sparkle", tint: .orange, title: "Claude session limit at 80%",
+                   subtitle: "Resets 17:30"),
+        ]
+        let strips = islands.map { island -> NSImage? in
+            let model = model(state: .island)
+            model.island = island
+            return image(Scene(model: model, height: 112, width: 900))
+        }
+        save(Grid(images: strips.compactMap { $0 }, columns: 2, cell: CGSize(width: 900, height: 112)), to: dir, name: "islands")
+
+        // Live activities beside the closed notch.
+        let ears = [
+            LiveActivity(id: "media", image: artwork, symbol: "music.note", isActive: true),
+            LiveActivity(id: "claude", symbol: "sparkle", tint: Color(red: 0.85, green: 0.47, blue: 0.34),
+                         trailing: .dots, isActive: true),
+            LiveActivity(id: "claude", symbol: "sparkle", tint: .orange, trailing: .symbol("hand.raised.fill"), isActive: false),
+        ].compactMap { activity -> NSImage? in
+            let model = model(state: .closed)
+            model.liveActivity = activity
+            return image(Scene(model: model, height: 52, width: 720))
+        }
+        save(Grid(images: ears, columns: 1, cell: CGSize(width: 720, height: 52)), to: dir, name: "live-activities")
+
+        NSApp.terminate(nil)
+        return true
+    }
+
+    // MARK: - Data
+
+    private static func loadDemoData(artwork: NSImage) {
+        let registry = ModuleRegistry.shared
+        registry.demoActivate(["apps", "media", "battery", "claude-usage", "calendar", "weather", "markets"])
+        let now = Date()
+        let calendar = Calendar.current
+
+        (registry.module(id: "apps") as? AppsModule)?.applyDemo(running: ["com.googlecode.iterm2", "com.microsoft.VSCode", "com.apple.finder"])
+        (registry.module(id: "media") as? MediaModule)?.debugInject(NowPlaying(
+            title: "Midnight City", artist: "M83", album: "Hurry Up, We're Dreaming", artwork: artwork,
+            bundleIdentifier: "com.apple.Music", isPlaying: true, duration: 243, elapsed: 96,
+            timestamp: now, playbackRate: 0, accent: artwork.accentColor))
+        (registry.module(id: "battery") as? BatteryModule)?.apply(BatteryStatus(
+            percent: 84, isPluggedIn: false, isCharging: false, isCharged: false, minutesRemaining: 372))
+
+        let sessionReset = calendar.date(bySettingHour: 17, minute: 30, second: 0, of: now) ?? now
+        let weekReset = calendar.nextDate(after: now, matching: DateComponents(hour: 11, weekday: 5),
+                                          matchingPolicy: .nextTime) ?? now
+        (registry.module(id: "claude-usage") as? ClaudeUsageModule)?.applyDemo(
+            plan: ClaudePlanUsage(session: ClaudeUsageWindow(percent: 42, resetsAt: sessionReset),
+                                  week: ClaudeUsageWindow(percent: 18, resetsAt: weekReset)),
+            local: ClaudeLocalUsage(tokensToday: 2_400_000, responsesToday: 140, tokensLast5Hours: 900_000),
+            sessions: [
+                AgentSession(id: "a", project: "notchinho", status: .working("Bash: Run the test suite"), updatedAt: now),
+                AgentSession(id: "b", project: "api-server", status: .finished, updatedAt: now.addingTimeInterval(-360)),
+            ])
+        (registry.module(id: "calendar") as? CalendarModule)?.applyDemo([
+            .init(id: "1", title: "Design review", start: now.addingTimeInterval(12 * 60),
+                  end: now.addingTimeInterval(42 * 60), color: .blue, joinURL: URL(string: "https://meet.google.com/abc-defg-hij")),
+            .init(id: "2", title: "1:1", start: now.addingTimeInterval(3 * 3600),
+                  end: now.addingTimeInterval(3.5 * 3600), color: .purple, joinURL: nil),
+            .init(id: "3", title: "Sprint planning", start: now.addingTimeInterval(5 * 3600),
+                  end: now.addingTimeInterval(6 * 3600), color: .orange, joinURL: nil),
+        ])
+        (registry.module(id: "weather") as? WeatherModule)?.applyDemo(WeatherModule.Weather(
+            temperature: 24, apparent: 26, code: 2, isDay: true, high: 27, low: 18, rainChance: 20, place: "São Paulo"))
+        (registry.module(id: "markets") as? MarketsModule)?.applyDemo([
+            "BTCBRL": .init(value: 512_340, changePercent: 2.41),
+            "BTCUSD": .init(value: 92_180, changePercent: 1.87),
+            "USDBRL": .init(value: 5.56, changePercent: -0.32),
+        ])
+    }
+
+    /// Abstract cover art (not a real album).
+    private static func artwork() -> NSImage {
+        let view = ZStack {
+            LinearGradient(colors: [Color(red: 0.35, green: 0.2, blue: 0.9), Color(red: 0.95, green: 0.35, blue: 0.6)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle().fill(Color(red: 1, green: 0.75, blue: 0.35)).frame(width: 90).offset(x: 40, y: 35).blur(radius: 2)
+            Circle().stroke(.white.opacity(0.5), lineWidth: 6).frame(width: 120).offset(x: -40, y: -30)
+        }
+        .frame(width: 200, height: 200)
+        .clipped()
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        return renderer.nsImage ?? NSImage()
+    }
+
+    private static func model(state: NotchState) -> NotchViewModel {
+        let model = NotchViewModel(closedSize: CGSize(width: 185, height: 32))
+        model.state = state
+        return model
+    }
+
+    // MARK: - Rendering
+
+    private static func image<V: View>(_ view: V) -> NSImage? {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        return renderer.nsImage
+    }
+
+    private static func save<V: View>(_ view: V, to dir: URL, name: String) {
+        guard let image = image(view), let tiff = image.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+        try? png.write(to: dir.appendingPathComponent("\(name).png"))
+    }
+}
+
+/// A slice of a Mac screen: wallpaper, menu bar and the notch on top.
+private struct Scene: View {
+    let model: NotchViewModel
+    var height: CGFloat
+    var width: CGFloat = 1100
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Wallpaper()
+            MenuBar()
+            NotchView(model: model, onTap: {}, onClose: {})
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .environment(\.colorScheme, .dark)
+        .environment(\.skipsEntrance, true)
+    }
+}
+
+private struct Wallpaper: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.12, green: 0.1, blue: 0.3), Color(red: 0.33, green: 0.13, blue: 0.55),
+                                    Color(red: 0.75, green: 0.25, blue: 0.5)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            RadialGradient(colors: [Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.5), .clear],
+                           center: UnitPoint(x: 0.12, y: 0.95), startRadius: 0, endRadius: 650)
+            RadialGradient(colors: [Color(red: 0.98, green: 0.62, blue: 0.24).opacity(0.35), .clear],
+                           center: UnitPoint(x: 0.92, y: 0.9), startRadius: 0, endRadius: 550)
+        }
+    }
+}
+
+private struct MenuBar: View {
+    var body: some View {
+        HStack(spacing: 18) {
+            Image(systemName: "apple.logo")
+            Text("Finder").fontWeight(.bold)
+            Text("File")
+            Text("Edit")
+            Text("View")
+            Spacer()
+            Image(systemName: "wifi")
+            Image(systemName: "battery.75percent")
+            Text("Sat 15:42")
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .frame(height: 32)
+        .background(.black.opacity(0.22))
+    }
+}
+
+/// Images laid out in a grid on a dark background.
+private struct Grid: View {
+    let images: [NSImage]
+    let columns: Int
+    let cell: CGSize
+    var padding: CGFloat = 16
+
+    var body: some View {
+        let rows = stride(from: 0, to: images.count, by: columns).map { Array(images[$0..<min($0 + columns, images.count)]) }
+        VStack(spacing: 16) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(spacing: 16) {
+                    ForEach(Array(row.enumerated()), id: \.offset) { _, image in
+                        Image(nsImage: image).resizable().frame(width: cell.width, height: cell.height)
+                    }
+                }
+            }
+        }
+        .padding(padding)
+        .background(Color(red: 0.07, green: 0.07, blue: 0.09))
+    }
+}
+#endif

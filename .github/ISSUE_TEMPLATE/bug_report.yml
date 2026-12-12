@@ -1,0 +1,49 @@
+name: Bug report
+description: Algo não funciona como deveria
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: O que aconteceu?
+      description: Descreva o problema e o que você esperava que acontecesse.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Como reproduzir
+      placeholder: |
+        1. Abra o notch
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: Módulo
+      options:
+        - Geral (notch, ilhas, configurações)
+        - Apps
+        - Now Playing
+        - Claude Code
+        - Calendar
+        - Weather
+        - AirPods
+        - Battery
+        - Markets
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: Versão do macOS e modelo do Mac
+      placeholder: macOS 26.1, MacBook Pro 14" (M3)
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (opcional)
+      description: "Saída de `log stream --predicate 'subsystem == \"com.silash00.Notchinho\"'` enquanto o problema acontece."
+      render: shell

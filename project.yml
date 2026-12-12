@@ -1,0 +1,51 @@
+name: Notchinho
+options:
+  bundleIdPrefix: com.silash00
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Notchinho:
+    type: application
+    platform: macOS
+    sources:
+      - Notchinho
+      # Built by `make vendor`; copied as-is into Contents/Resources (not linked).
+      - path: Vendor/MediaRemoteAdapter
+        type: folder
+        buildPhase: resources
+        optional: true
+    info:
+      path: Notchinho/Info.plist
+      properties:
+        CFBundleDisplayName: Notchinho
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSUIElement: true
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSCalendarsFullAccessUsageDescription: Notchinho shows your next event and reminds you before meetings.
+        NSCalendarsUsageDescription: Notchinho shows your next event and reminds you before meetings.
+        NSLocationUsageDescription: Notchinho uses your approximate location for local weather.
+        NSLocationWhenInUseUsageDescription: Notchinho uses your approximate location for local weather.
+        NSBluetoothAlwaysUsageDescription: Notchinho shows your AirPods battery and notices when their case is opened nearby.
+    entitlements:
+      path: Notchinho/Notchinho.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+        # Hardened-runtime resource access
+        com.apple.security.personal-information.calendars: true
+        com.apple.security.personal-information.location: true
+        com.apple.security.device.bluetooth: true
+    # Signing lives in Config/Signing.xcconfig (+ optional, untracked Config/Local.xcconfig).
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

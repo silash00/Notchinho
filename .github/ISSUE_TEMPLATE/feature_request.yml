@@ -1,0 +1,25 @@
+name: Ideia / novo módulo
+description: Sugira uma funcionalidade ou um módulo novo
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Que problema isso resolve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Como você imagina no notch?
+      description: Card no painel, ilha, orelhas ao lado do notch, configuração…
+    validations:
+      required: true
+  - type: checkboxes
+    id: principles
+    attributes:
+      label: Princípios do Notchinho
+      options:
+        - label: Continua leve (sem animações contínuas nem consumo em repouso)
+        - label: Não aumenta o painel sem necessidade
+        - label: Funciona sem configuração, ou a configuração é simples

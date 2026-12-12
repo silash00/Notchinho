@@ -1,0 +1,22 @@
+// Code signing.
+//
+// Default: ad-hoc signing, so anyone can build without an Apple account.
+// macOS then treats every build as a new app and asks again for Keychain,
+// Calendar, Location and Bluetooth access after each reinstall.
+//
+// For a stable signature, create Config/Local.xcconfig (ignored by git) with:
+//
+//   CODE_SIGN_IDENTITY = Apple Development
+//   DEVELOPMENT_TEAM = <your Team ID>
+//
+// (copy Config/Local.xcconfig.example).
+
+// The bundle ID also lives here so Local.xcconfig can override it (target settings in
+// project.yml would win over this file). Changing it gives the app a separate settings domain.
+PRODUCT_BUNDLE_IDENTIFIER = com.silash00.Notchinho
+
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"
