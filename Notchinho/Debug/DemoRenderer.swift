@@ -51,7 +51,19 @@ enum DemoRenderer {
             model.island = island
             return image(Scene(model: model, height: 112, width: 900))
         }
-        save(Grid(images: strips.compactMap { $0 }, columns: 2, cell: CGSize(width: 900, height: 112)), to: dir, name: "islands")
+        // A question from Claude is taller (buttons on their own row): a full-width strip below.
+        let question: NSImage? = {
+            var island = Island(symbol: "questionmark.bubble.fill", tint: .orange, title: "Claude asks · notchinho",
+                                subtitle: "Which database should the sync service use?", duration: .infinity, priority: .high)
+            island.actions = ["PostgreSQL", "SQLite", "Keep files"].map { IslandAction(title: $0, role: .primary) {} }
+                + [IslandAction(title: "Terminal") {}]
+            island.needsAttention = true
+            let model = model(state: .island)
+            model.island = island
+            return image(Scene(model: model, height: model.islandSize.height + 30, width: 2 * 900 + 16))
+        }()
+        save(Grid(images: strips.compactMap { $0 }, columns: 2, cell: CGSize(width: 900, height: 112), footer: question),
+             to: dir, name: "islands")
 
         // Live activities beside the closed notch.
         let ears = [
@@ -215,6 +227,8 @@ private struct Grid: View {
     let columns: Int
     let cell: CGSize
     var padding: CGFloat = 16
+    /// Full-width image under the rows, at its own size.
+    var footer: NSImage? = nil
 
     var body: some View {
         let rows = stride(from: 0, to: images.count, by: columns).map { Array(images[$0..<min($0 + columns, images.count)]) }
@@ -225,6 +239,9 @@ private struct Grid: View {
                         Image(nsImage: image).resizable().frame(width: cell.width, height: cell.height)
                     }
                 }
+            }
+            if let footer {
+                Image(nsImage: footer).resizable().frame(width: footer.size.width, height: footer.size.height)
             }
         }
         .padding(padding)

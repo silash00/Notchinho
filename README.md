@@ -36,7 +36,7 @@ Em Macs sem notch, o app desenha um notch virtual no topo da tela.
 **Ilhas:** avisos que surgem do notch e fecham sozinhos.
 
 <p align="center">
-  <img src="docs/images/islands.png" alt="Ilhas: aprovação do Claude Code, música nova, reunião com Join, AirPods, tarefa concluída e limite de uso">
+  <img src="docs/images/islands.png" alt="Ilhas: aprovação do Claude Code, música nova, reunião com Join, AirPods, tarefa concluída, limite de uso e uma pergunta do Claude com as opções em botões">
 </p>
 
 **Orelhas:** o que está acontecendo agora, ao lado do notch fechado (música tocando, agente trabalhando, agente esperando você).
