@@ -5,7 +5,7 @@
 <h1 align="center">Notchinho</h1>
 
 <p align="center">
-  O ajudante que mora no notch do seu Mac: música, uso do Claude Code, agenda, clima, bateria e mais, a um passo do cursor.<br>
+  O notch do seu Mac, finalmente útil: música, uso do Claude Code, agenda, clima, bateria e mais, a um passo do cursor.<br>
   <b>Leve, rápido e fácil de configurar.</b>
 </p>
 
