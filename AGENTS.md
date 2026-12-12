@@ -70,9 +70,11 @@ requires an explicit migration and a CHANGELOG entry:
   (`battery.lowThreshold`, `weather.city`, `apps.favorites`, `claude.*`…).
 - **Paths**: `~/Library/Application Support/Notchinho/` (`claude-hook.sh`, `claude.sock`).
 - **Claude Code hook protocol**: the script sends `EVENT <name> <base64 JSON>\n` over the Unix
-  socket; for `PermissionRequest` the app replies with the hook decision JSON or nothing.
-  Installed hooks in `~/.claude/settings.json` are identified by the `Notchinho/claude-hook.sh`
-  marker.
+  socket; for `PermissionRequest` and `AskUserQuestion` (a `PreToolUse` hook matching only that
+  tool) the app replies with the hook output JSON or nothing. Installed hooks in
+  `~/.claude/settings.json` are identified by the `Notchinho/claude-hook.sh` marker;
+  `ClaudeHookInstaller.upgradeIfNeeded()` refreshes them for users who already connected, so
+  changes to the script or hook list must stay compatible with older app versions.
 
 ## Code rules
 
@@ -89,7 +91,8 @@ requires an explicit migration and a CHANGELOG entry:
   table (add yours there). Never log personal data as `.public` — titles, names, paths and
   commands use `privacy: .private(mask: .hash)`. Credentials are read-only.
 - **Security:** a Claude Code approval must show exactly what is approved (real command/path),
-  never an agent-written description. Nothing outside the UI may answer an approval.
+  never an agent-written description. Nothing outside the UI may answer an approval or a
+  question.
 - **Design:** the notch background is pure black in every state (anything else reveals the
   hardware notch). Keep cards compact; reuse `moduleCardStyle(height:tint:)`. Don't grow the panel
   without a reason.

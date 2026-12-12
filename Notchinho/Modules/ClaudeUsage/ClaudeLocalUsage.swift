@@ -6,6 +6,16 @@ struct ClaudeLocalUsage: Sendable, Equatable {
     var tokensToday = 0
     var responsesToday = 0
     var tokensLast5Hours = 0
+    /// Tokens per day over the last `historyDays` days, oldest first (today is last).
+    var dailyTokens: [Int] = []
+
+    static let historyDays = 30
+
+    /// Tooltip for the history bars.
+    var historyHelp: String {
+        let total = dailyTokens.reduce(0, +)
+        return "Tokens per day, last \(Self.historyDays) days · \(total.compactTokens) in total"
+    }
 
     static var projectsDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
@@ -31,11 +41,16 @@ actor ClaudeLocalUsageScanner {
 
     private var cache: [URL: CachedFile] = [:]
 
-    /// Totals for today and the last 5 hours.
+    /// Totals for today, the last 5 hours and each of the last 30 days.
     func scan(now: Date = Date()) -> ClaudeLocalUsage {
-        let startOfDay = Calendar.current.startOfDay(for: now)
+        let calendar = Calendar.current
+        let startOfDay = calendar.startOfDay(for: now)
         let fiveHoursAgo = now.addingTimeInterval(-5 * 3600)
-        let since = min(startOfDay, fiveHoursAgo)
+        // Start of each day in the history, oldest first (calendar days, so DST is handled).
+        let dayStarts = (0..<ClaudeLocalUsage.historyDays).reversed().compactMap {
+            calendar.date(byAdding: .day, value: -$0, to: startOfDay)
+        }
+        let since = min(dayStarts.first ?? startOfDay, fiveHoursAgo)
 
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .fileSizeKey]
         guard let enumerator = FileManager.default.enumerator(
@@ -45,6 +60,7 @@ actor ClaudeLocalUsageScanner {
         var seenFiles = Set<URL>()
         var seenKeys = Set<String>()
         var usage = ClaudeLocalUsage()
+        usage.dailyTokens = Array(repeating: 0, count: dayStarts.count)
 
         for case let url as URL in enumerator where url.pathExtension == "jsonl" {
             guard let values = try? url.resourceValues(forKeys: keys),
@@ -69,10 +85,24 @@ actor ClaudeLocalUsageScanner {
                 if record.timestamp >= fiveHoursAgo {
                     usage.tokensLast5Hours += record.tokens
                 }
+                if let day = Self.dayIndex(of: record.timestamp, in: dayStarts) {
+                    usage.dailyTokens[day] += record.tokens
+                }
             }
         }
         cache = cache.filter { seenFiles.contains($0.key) } // forget files no longer in range
         return usage
+    }
+
+    /// Index of the day `date` falls in (binary search over the day starts), nil if before.
+    private static func dayIndex(of date: Date, in dayStarts: [Date]) -> Int? {
+        guard let first = dayStarts.first, date >= first else { return nil }
+        var low = 0, high = dayStarts.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if dayStarts[mid] <= date { low = mid } else { high = mid - 1 }
+        }
+        return low
     }
 
     private static let usageMarker = Data("\"usage\"".utf8)

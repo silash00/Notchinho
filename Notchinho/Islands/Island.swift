@@ -32,6 +32,12 @@ struct Island: Identifiable, Equatable {
     var actions: [IslandAction] = []
     /// Outlines the notch with a pulsing glow in `tint` (e.g. waiting for approval).
     var needsAttention = false
+    /// Runs when the island itself is clicked, instead of opening the panel
+    /// (e.g. jump to the terminal of a Claude Code session).
+    var onTap: (@MainActor () -> Void)? = nil
+
+    /// Up to this many buttons sit beside the text; more get a row of their own.
+    static let maxInlineActions = 2
 
     static func == (lhs: Island, rhs: Island) -> Bool { lhs.id == rhs.id }
 }

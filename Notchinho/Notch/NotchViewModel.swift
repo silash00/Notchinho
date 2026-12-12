@@ -75,9 +75,13 @@ final class NotchViewModel {
     }
 
     var islandSize: CGSize {
+        let actions = island?.actions.count ?? 0
+        // More than two buttons go on a row of their own, under the text.
+        if actions > Island.maxInlineActions {
+            return CGSize(width: max(closedSize.width + 360, 560), height: closedSize.height + 84)
+        }
         // Islands with buttons need room for the text and the buttons side by side.
-        let hasActions = !(island?.actions.isEmpty ?? true)
-        let width = hasActions ? max(closedSize.width + 320, 500) : max(closedSize.width + 160, 360)
+        let width = actions > 0 ? max(closedSize.width + 320, 500) : max(closedSize.width + 160, 360)
         return CGSize(width: width, height: closedSize.height + 46)
     }
 

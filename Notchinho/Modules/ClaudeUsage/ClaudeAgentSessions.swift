@@ -21,6 +21,10 @@ struct AgentSession: Identifiable, Equatable {
     var status: AgentStatus
     var updatedAt: Date
     var turnStartedAt: Date?
+    /// App the session runs in (Terminal, iTerm2, Ghostty, VS Code…), when it could be found.
+    var terminalPID: pid_t?
+    /// Subagents running now: tool_use_id → what they were asked to do.
+    var subagents: [String: String] = [:]
 }
 
 /// A tool call waiting for Allow / Deny in the notch.
@@ -30,6 +34,18 @@ struct PendingApproval: Identifiable, Equatable {
     let project: String
     /// Exactly what is being approved (real command or full path).
     let summary: String
+    /// Set when the request comes from a subagent.
+    let agentID: String?
+    let islandID: UUID
+}
+
+/// A question Claude asked with `AskUserQuestion`, waiting for an answer in the notch.
+struct PendingQuestion: Identifiable, Equatable {
+    let id: ClaudeHookServer.ReplyChannel
+    let sessionID: String
+    let project: String
+    let question: AgentHookEvent.Question
+    let agentID: String?
     let islandID: UUID
 }
 
@@ -50,6 +66,10 @@ struct AgentHookEvent {
     }
 
     var toolName: String { json["tool_name"] as? String ?? "Tool" }
+    var toolUseID: String? { json["tool_use_id"] as? String }
+    /// Present when the hook fires inside a subagent.
+    var agentID: String? { json["agent_id"] as? String }
+    var isSubagentLaunch: Bool { name == "PreToolUse" && (toolName == "Task" || toolName == "Agent") }
 
     /// Short human description of what a tool call does.
     var toolSummary: String {
@@ -99,6 +119,37 @@ struct AgentHookEvent {
 
     /// About two lines in the approval island; anything longer goes to the terminal.
     static let maxApprovalLength = 96
+
+    /// A single-choice question short enough to answer with buttons in an island.
+    struct Question: Equatable {
+        /// Exactly as Claude wrote it: it is the key of the answer.
+        let text: String
+        let options: [String]
+        /// The tool's original `questions` array, sent back with the answer.
+        let questionsJSON: Data
+    }
+
+    /// The `AskUserQuestion` question, or nil when it doesn't fit buttons (several questions,
+    /// multiple choice, long options); Claude Code then asks in the terminal.
+    var question: Question? {
+        guard toolName == "AskUserQuestion",
+              let questions = (json["tool_input"] as? [String: Any])?["questions"] as? [[String: Any]],
+              questions.count == 1, let first = questions.first,
+              (first["multiSelect"] as? Bool) != true,
+              let text = first["question"] as? String, !text.isEmpty, text.count <= Self.maxQuestionLength,
+              let rawOptions = first["options"] as? [[String: Any]], (2...4).contains(rawOptions.count),
+              let data = try? JSONSerialization.data(withJSONObject: questions) else { return nil }
+        let options = rawOptions.compactMap { $0["label"] as? String }
+        guard options.count == rawOptions.count,
+              options.allSatisfy({ !$0.isEmpty && $0.count <= Self.maxOptionLength }),
+              options.reduce(0, { $0 + $1.count }) <= Self.maxOptionsLength else { return nil }
+        return Question(text: text, options: options, questionsJSON: data)
+    }
+
+    /// Two lines of island subtitle, and buttons that fit one row.
+    static let maxQuestionLength = 120
+    static let maxOptionLength = 24
+    static let maxOptionsLength = 48
 
     /// First line of Claude's final message (Stop events).
     var lastMessageSnippet: String? {

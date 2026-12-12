@@ -92,9 +92,14 @@ enum DemoRenderer {
         (registry.module(id: "claude-usage") as? ClaudeUsageModule)?.applyDemo(
             plan: ClaudePlanUsage(session: ClaudeUsageWindow(percent: 42, resetsAt: sessionReset),
                                   week: ClaudeUsageWindow(percent: 18, resetsAt: weekReset)),
-            local: ClaudeLocalUsage(tokensToday: 2_400_000, responsesToday: 140, tokensLast5Hours: 900_000),
+            local: ClaudeLocalUsage(tokensToday: 2_400_000, responsesToday: 140, tokensLast5Hours: 900_000,
+                                   dailyTokens: [0, 0, 1_200_000, 3_100_000, 2_000_000, 0, 400_000, 5_200_000, 4_100_000,
+                                                 2_600_000, 0, 0, 3_300_000, 6_000_000, 4_400_000, 1_900_000, 2_800_000,
+                                                 0, 700_000, 3_900_000, 5_100_000, 4_600_000, 2_200_000, 0, 0,
+                                                 3_000_000, 4_800_000, 5_600_000, 3_700_000, 2_400_000]),
             sessions: [
-                AgentSession(id: "a", project: "notchinho", status: .working("Bash: Run the test suite"), updatedAt: now),
+                AgentSession(id: "a", project: "notchinho", status: .working("Bash: Run the test suite"), updatedAt: now,
+                             subagents: ["1": "Review the hook server", "2": "Find usages"]),
                 AgentSession(id: "b", project: "api-server", status: .finished, updatedAt: now.addingTimeInterval(-360)),
             ])
         (registry.module(id: "calendar") as? CalendarModule)?.applyDemo([

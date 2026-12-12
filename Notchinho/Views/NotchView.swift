@@ -184,6 +184,37 @@ private struct IslandView: View {
     let island: Island
 
     var body: some View {
+        if island.actions.count > Island.maxInlineActions {
+            VStack(alignment: .leading, spacing: 8) {
+                summary
+                HStack(spacing: 6) {
+                    buttons
+                }
+                .padding(.leading, 42) // under the text, past the icon
+            }
+            .padding(.horizontal, 16)
+            .frame(maxHeight: .infinity)
+        } else {
+            HStack(spacing: 12) {
+                summary
+                Spacer(minLength: 0)
+                buttons
+            }
+            .padding(.horizontal, 16)
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    private var buttons: some View {
+        ForEach(island.actions) { action in
+            Button(action.title) { action.handler() }
+                .buttonStyle(IslandButtonStyle(role: action.role))
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+
+    private var summary: some View {
         HStack(spacing: 12) {
             Group {
                 if let image = island.image {
@@ -212,14 +243,7 @@ private struct IslandView: View {
                 }
             }
             .lineLimit(1)
-            Spacer(minLength: 0)
-            ForEach(island.actions) { action in
-                Button(action.title) { action.handler() }
-                    .buttonStyle(IslandButtonStyle(role: action.role))
-            }
         }
-        .padding(.horizontal, 16)
-        .frame(maxHeight: .infinity)
     }
 }
 

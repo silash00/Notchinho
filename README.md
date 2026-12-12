@@ -59,7 +59,7 @@ Cada módulo pode ser ligado ou desligado em **Settings → Modules**.
 |---|---|
 | **Apps** | Seus apps favoritos em ícones pequenos no cabeçalho do painel: clique para abrir ou trazer para frente. Você escolhe quais (botão **+** ou Settings) |
 | **Now Playing** | Capa, título, progresso e controles (anterior, tocar/pausar, próxima) de qualquer player: Music, Spotify, navegadores… Ilha ao trocar de faixa e capa ao lado do notch enquanto toca |
-| **Claude Code** | % usado da sessão de 5 h e da semana (como o `/usage`) e tokens do dia. Mostra o que cada sessão está fazendo, avisa quando uma tarefa termina ou quando o Claude espera você, e permite **aprovar ou negar permissões direto no notch** |
+| **Claude Code** | % usado da sessão de 5 h e da semana (como o `/usage`), tokens do dia e dos últimos 30 dias. Mostra o que cada sessão e seus subagentes estão fazendo, avisa quando uma tarefa termina ou quando o Claude espera você, permite **aprovar permissões e responder às perguntas do Claude direto no notch**, e um clique leva ao terminal da sessão |
 | **Calendar** | Próximo evento com botão **Join** para Meet, Zoom, Teams, Webex e FaceTime. Ilha minutos antes de cada reunião |
 | **Weather** | Condição atual, temperatura, mínima e máxima e chance de chuva, para a sua localização ou uma cidade escolhida |
 | **AirPods** | Bateria de cada fone e do estojo, ilha ao conectar, aviso de bateria baixa e ilha com **Connect** ao abrir o estojo perto do Mac |
@@ -164,6 +164,14 @@ Os hooks chamam `~/Library/Application Support/Notchinho/claude-hook.sh`, que re
 
 A ilha de aprovação mostra exatamente o que será liberado: o comando real (Bash), o caminho do arquivo, a URL ou a busca. Ferramentas cujo conteúdo não dá para resumir com segurança (MCP, por exemplo) e comandos longos demais para caber na ilha continuam sendo perguntados no terminal.
 
+Quando o Claude faz uma pergunta de escolha única com até 4 opções curtas, ela aparece numa ilha com uma opção por botão; **Terminal** devolve a pergunta para o terminal (para escrever outra resposta) e o traz para a frente. Perguntas com várias partes ou de múltipla escolha vão direto para o terminal.
+
+Outras opções da seção:
+
+- **Stay quiet while the session's terminal is in front** (ligado por padrão): se você já está olhando o terminal daquela sessão, o Notchinho não mostra ilhas nem toca sons, e aprovações e perguntas ficam no próprio terminal.
+- **Play sounds** (desligado por padrão): sons do sistema quando uma tarefa termina ou o Claude precisa de você.
+- Clique numa sessão no card, ou na ilha de "terminou"/"esperando", para trazer o terminal dela para a frente (Terminal, iTerm2, Ghostty, Warp, VS Code, Cursor…). Sessões dentro do tmux não são reconhecidas.
+
 ## Uso
 
 - **Abrir o painel:** passe o mouse no notch ou use **Toggle Notch** (⌘O) no menu.
@@ -183,7 +191,7 @@ Tudo roda localmente. Só estes pedidos saem do Mac:
 | `geocoding-api.open-meteo.com` | Weather, quando você digita uma cidade | O nome da cidade |
 | Apple (MapKit / CLGeocoder) | Weather | Coordenadas, para obter o nome da cidade |
 
-Os tokens do dia vêm dos registros locais do Claude Code (`~/.claude/projects`). Os logs do app (`log stream`) mascaram títulos, nomes, projetos e comandos. O módulo AirPods só escuta sinais Bluetooth, sem transmitir nada.
+Os tokens do dia e dos últimos 30 dias vêm dos registros locais do Claude Code (`~/.claude/projects`). Os logs do app (`log stream`) mascaram títulos, nomes, projetos e comandos. O módulo AirPods só escuta sinais Bluetooth, sem transmitir nada.
 
 ## Como funciona
 

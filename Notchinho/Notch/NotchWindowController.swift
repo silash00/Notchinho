@@ -37,7 +37,14 @@ final class NotchWindowController {
 
         let root = NotchView(
             model: viewModel,
-            onTap: { [weak self] in self?.open() },
+            onTap: { [weak self] in
+                guard let self else { return }
+                if self.viewModel.state == .island, let tap = self.viewModel.island?.onTap {
+                    tap()
+                } else {
+                    self.open()
+                }
+            },
             onClose: { [weak self] in self?.close() }
         )
         let host = NSHostingView(rootView: root)

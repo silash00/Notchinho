@@ -3,9 +3,9 @@ import Foundation
 /// Unix-domain socket the Claude Code hook script connects to.
 ///
 /// Protocol: the script sends one line `EVENT <name> <base64 JSON from Claude Code>\n`.
-/// For most events we close right away. For `PermissionRequest` we keep the connection
-/// open until the user answers in the notch; whatever we write back (a decision JSON,
-/// or nothing) is what the hook prints to Claude Code.
+/// For most events we close right away. For the events in `replyEvents` we keep the
+/// connection open until the user answers in the notch; whatever we write back (a decision
+/// JSON, or nothing) is what the hook prints to Claude Code.
 ///
 /// Only processes running as the same user can connect (the socket is 0600 inside the
 /// user's Library), but the server still bounds what a client can make it do.
@@ -16,9 +16,15 @@ final class ClaudeHookServer: @unchecked Sendable {
     struct Event: Sendable {
         let name: String
         let payload: Data
-        /// Set when the hook is waiting for a reply (`PermissionRequest`).
+        /// Set when the hook is waiting for a reply (see `replyEvents`).
         let replyChannel: ReplyChannel?
+        /// The hook's process and its ancestors, nearest first (nc, sh, claude, shell…, the
+        /// terminal app). Read while the hook is still connected, since it exits right after.
+        let ancestors: [pid_t]
     }
+
+    /// Events whose hook waits for an answer: a permission decision or a question's answer.
+    static let replyEvents: Set<String> = ["PermissionRequest", "AskUserQuestion"]
 
     private struct Client {
         let source: DispatchSourceRead
@@ -177,16 +183,17 @@ final class ClaudeHookServer: @unchecked Sendable {
             closeClient(fd)
             return
         }
-        if parts[1] == "PermissionRequest" {
+        let ancestors = Self.ancestors(ofPeer: fd)
+        if Self.replyEvents.contains(parts[1]) {
             let channel = nextChannel
             nextChannel += 1
             client.channel = channel
             clients[fd] = client
-            onEvent(Event(name: parts[1], payload: payload, replyChannel: channel))
+            onEvent(Event(name: parts[1], payload: payload, replyChannel: channel, ancestors: ancestors))
         } else {
             clients[fd] = client
             closeClient(fd)
-            onEvent(Event(name: parts[1], payload: payload, replyChannel: nil))
+            onEvent(Event(name: parts[1], payload: payload, replyChannel: nil, ancestors: ancestors))
         }
     }
 
@@ -196,6 +203,27 @@ final class ClaudeHookServer: @unchecked Sendable {
             closeClient(fd)
             if let channel = client.channel { onReplyChannelClosed(channel) }
         }
+    }
+
+    /// The connected process and its parents, nearest first, stopping before launchd.
+    private static func ancestors(ofPeer fd: Int32) -> [pid_t] {
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0 else { return [] }
+        var chain: [pid_t] = []
+        while pid > 1, chain.count < 16, !chain.contains(pid) {
+            chain.append(pid)
+            pid = parentProcess(of: pid)
+        }
+        return chain
+    }
+
+    private static func parentProcess(of pid: pid_t) -> pid_t {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return 0 }
+        return info.kp_eproc.e_ppid
     }
 
     /// True once the other end has fully closed (EV_EOF on the write side).

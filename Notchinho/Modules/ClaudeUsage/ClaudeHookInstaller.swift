@@ -8,6 +8,10 @@ enum ClaudeHookInstaller {
         "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd",
     ]
 
+    /// Pseudo-event for a `PreToolUse` hook that only matches `AskUserQuestion`, so the
+    /// question can be answered from the notch (the generic `PreToolUse` hook doesn't wait).
+    static let questionEvent = "AskUserQuestion"
+
     static var supportDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Notchinho", isDirectory: true)
@@ -26,11 +30,12 @@ enum ClaudeHookInstaller {
         """
         #!/bin/sh
         # Notchinho ⇄ Claude Code bridge (installed by Notchinho; remove it from Notchinho's Settings).
-        # Always exits 0. Only PermissionRequest prints something: the decision made in the notch.
+        # Always exits 0. Only PermissionRequest and AskUserQuestion print something: the
+        # decision or answer given in the notch.
         SOCK="$HOME/Library/Application Support/Notchinho/claude.sock"
         [ -S "$SOCK" ] || exit 0
         PAYLOAD=$(/usr/bin/base64 | /usr/bin/tr -d '\\n')
-        if [ "$1" = "PermissionRequest" ]; then
+        if [ "$1" = "PermissionRequest" ] || [ "$1" = "AskUserQuestion" ]; then
           printf 'EVENT %s %s\\n' "$1" "$PAYLOAD" | /usr/bin/nc -U -w \(approvalTimeout) "$SOCK" 2>/dev/null
         else
           printf 'EVENT %s %s\\n' "$1" "$PAYLOAD" | /usr/bin/nc -U -w 1 "$SOCK" >/dev/null 2>&1
@@ -44,8 +49,54 @@ enum ClaudeHookInstaller {
         "\"\(scriptURL.path)\" \(event)"
     }
 
+    /// Our hook groups for one event.
+    private static func groups(for event: String) -> [[String: Any]] {
+        func hook(_ name: String, status: String? = nil) -> [String: Any] {
+            var hook: [String: Any] = ["type": "command", "command": command(for: name)]
+            hook["statusMessage"] = status // shown in Claude Code's spinner while we wait
+            return hook
+        }
+        switch event {
+        case "PermissionRequest":
+            return [["matcher": "", "hooks": [hook(event, status: "Waiting for approval in the notch…")]]]
+        case "PreToolUse":
+            return [
+                ["matcher": "", "hooks": [hook(event)]],
+                ["matcher": questionEvent, "hooks": [hook(questionEvent, status: "Waiting for your answer in the notch…")]],
+            ]
+        default:
+            return [["matcher": "", "hooks": [hook(event)]]]
+        }
+    }
+
     private static func isOurs(_ hook: [String: Any]) -> Bool {
         (hook["command"] as? String)?.contains("Notchinho/claude-hook.sh") == true
+    }
+
+    /// True when hooks are installed by an older Notchinho: the script or the hook list
+    /// is out of date.
+    private static var needsUpgrade: Bool {
+        guard isInstalled else { return false }
+        let installedScript = try? String(contentsOf: scriptURL, encoding: .utf8)
+        let preToolUse = ((try? readSettings())?["hooks"] as? [String: Any])?["PreToolUse"] as? [[String: Any]] ?? []
+        let hasQuestionHook = preToolUse.contains { group in
+            ((group["hooks"] as? [[String: Any]]) ?? []).contains {
+                ($0["command"] as? String) == command(for: questionEvent)
+            }
+        }
+        return installedScript != script || !hasQuestionHook
+    }
+
+    /// Brings hooks installed by an older version up to date. Only runs when they are
+    /// already installed (the user connected Claude Code), and changes only our entries.
+    static func upgradeIfNeeded() {
+        guard needsUpgrade else { return }
+        do {
+            try install()
+            notchLog.notice("claude hooks upgraded")
+        } catch {
+            notchLog.error("claude hooks upgrade failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     static var isInstalled: Bool {
@@ -72,9 +123,7 @@ enum ClaudeHookInstaller {
             if hooks[event] != nil, !(hooks[event] is [[String: Any]]) {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            var groups = removingOurs(from: hooks[event] as? [[String: Any]] ?? [])
-            groups.append(["matcher": "", "hooks": [["type": "command", "command": command(for: event)]]])
-            hooks[event] = groups
+            hooks[event] = removingOurs(from: hooks[event] as? [[String: Any]] ?? []) + groups(for: event)
         }
         settings["hooks"] = hooks
         try writeSettings(settings)
