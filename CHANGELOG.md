@@ -11,6 +11,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ### Corrigido
 
+- Now Playing: a ilha de troca de faixa espera até 1 s pela capa do álbum antes de aparecer, em vez de mostrar a cor rosa genérica quando o player (Spotify, por exemplo) manda a capa um instante depois.
 - Claude Code: com o `settings.json` como link simbólico (dotfiles), o backup `settings.json.before-notchinho` era só outro link para o mesmo arquivo e mostrava as configurações já alteradas; agora é uma cópia do original.
 - Claude Code: perguntas (`AskUserQuestion`) com caracteres invisíveis ou de controle no texto ou nas opções são feitas no terminal, como já acontecia com as aprovações.
 - Claude Code: conectar com um `settings.json` em formato inesperado não deixa mais o script nem o backup para trás.

@@ -16,6 +16,12 @@ final class MediaModule: NotchModule {
     @ObservationIgnored private var adapter: MediaRemoteAdapter?
     @ObservationIgnored private var context: ModuleContext?
     @ObservationIgnored private var receivedFirstUpdate = false
+    /// A new track whose island waits for its artwork (players often send it a moment later).
+    @ObservationIgnored private var trackAwaitingArtwork: NowPlaying?
+    @ObservationIgnored private var artworkWaitTask: Task<Void, Never>?
+
+    /// How long a track-change island waits for the artwork before showing without it.
+    static let artworkWait: Duration = .seconds(1)
 
     var isAvailable: Bool { MediaRemoteAdapter.isBundled }
 
@@ -28,6 +34,7 @@ final class MediaModule: NotchModule {
     }
 
     func stop() {
+        stopWaitingForArtwork()
         adapter?.stop()
         adapter = nil
         context?.clearLiveActivity(id)
@@ -70,13 +77,21 @@ final class MediaModule: NotchModule {
 
         // Island when a new track starts (not for the state found at launch).
         if receivedFirstUpdate, settings.trackIslands, let new, new.isPlaying, !new.isSameTrack(as: old) {
-            context?.showIsland(Island(
-                symbol: "music.note", image: new.artwork, tint: new.accent ?? .pink,
-                title: new.title,
-                subtitle: [new.artist, new.album].compactMap { $0 }.joined(separator: " — "),
-                duration: 3,
-                replaceKey: "media.track"
-            ))
+            stopWaitingForArtwork()
+            if new.artwork != nil {
+                showTrackIsland(new)
+            } else {
+                waitForArtwork(new)
+            }
+        } else if let waiting = trackAwaitingArtwork {
+            if let new, new.isSameTrack(as: waiting) {
+                if new.artwork != nil {
+                    stopWaitingForArtwork()
+                    showTrackIsland(new)
+                }
+            } else {
+                stopWaitingForArtwork() // stopped, or something else took over
+            }
         }
         receivedFirstUpdate = true
 
@@ -87,12 +102,46 @@ final class MediaModule: NotchModule {
         }
     }
 
+    private func showTrackIsland(_ track: NowPlaying) {
+        context?.showIsland(Island(
+            symbol: "music.note", image: track.artwork, tint: track.accent ?? .pink,
+            title: track.title,
+            subtitle: [track.artist, track.album].compactMap { $0 }.joined(separator: " — "),
+            duration: 3,
+            replaceKey: "media.track"
+        ))
+    }
+
+    /// Shows the island once the artwork arrives, or without it after `artworkWait`.
+    private func waitForArtwork(_ track: NowPlaying) {
+        trackAwaitingArtwork = track
+        artworkWaitTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.artworkWait)
+            guard !Task.isCancelled, let self, let waiting = self.trackAwaitingArtwork,
+                  let current = self.nowPlaying, current.isSameTrack(as: waiting) else { return }
+            self.stopWaitingForArtwork()
+            self.showTrackIsland(current)
+        }
+    }
+
+    private func stopWaitingForArtwork() {
+        artworkWaitTask?.cancel()
+        artworkWaitTask = nil
+        trackAwaitingArtwork = nil
+    }
+
     /// Re-apply the ears after a settings change.
     func settingsChanged() {
         update(nowPlaying)
     }
 
     #if DEBUG
+    /// Tests: connects the module to a fake notch without starting the adapter.
+    func attachForTesting(context: ModuleContext) {
+        self.context = context
+        receivedFirstUpdate = true
+    }
+
     /// Feeds a fake track, for testing the UI without a player.
     func debugInject(_ track: NowPlaying?) {
         receivedFirstUpdate = true
