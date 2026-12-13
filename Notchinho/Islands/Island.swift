@@ -35,6 +35,12 @@ struct Island: Identifiable, Equatable {
     /// Runs when the island itself is clicked, instead of opening the panel
     /// (e.g. jump to the terminal of a Claude Code session).
     var onTap: (@MainActor () -> Void)? = nil
+    /// A new island with the same key replaces this one, whether it is showing or still
+    /// waiting (e.g. "media.track": only the latest track is worth showing).
+    var replaceKey: String? = nil
+    /// Module that posted the island, set by its `ModuleContext` so the registry can
+    /// remove what a module left behind when it stops.
+    var owner: String? = nil
 
     /// Up to this many buttons sit beside the text; more get a row of their own.
     static let maxInlineActions = 2

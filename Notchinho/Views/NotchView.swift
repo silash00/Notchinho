@@ -4,6 +4,7 @@ struct NotchView: View {
     let model: NotchViewModel
     var onTap: () -> Void
     var onClose: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var topRadius: CGFloat { model.state == .closed ? 6 : 10 }
 
@@ -45,7 +46,7 @@ struct NotchView: View {
             }
         }
         .shadow(color: .black.opacity(model.state == .closed ? 0 : 0.4), radius: 14, y: 6)
-        .scaleEffect(model.isHovering && model.state != .open ? 1.04 : 1, anchor: .top)
+        .scaleEffect(model.isHovering && model.state != .open && !reduceMotion ? 1.04 : 1, anchor: .top)
         .contentShape(Rectangle())
         .onTapGesture { if model.state != .open { onTap() } }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -113,7 +114,7 @@ private struct EarsView: View {
                 case .symbol(let name):
                     Image(systemName: name)
                         .font(.system(size: 12, weight: .semibold))
-                        .symbolEffect(.pulse, isActive: true)
+                        .symbolEffect(.pulse, isActive: activity.isActive)
                 }
             }
             .foregroundStyle(activity.tint)
@@ -163,18 +164,25 @@ private struct AccentEdge: View {
     }
 }
 
-/// Pulsing outline drawn around the notch while an island needs attention.
+/// Outline drawn around the notch while an island needs attention. It pulses a few times
+/// as the island appears, then stays lit: such islands (approvals) can wait for hours, and
+/// a never-ending SwiftUI animation would redraw every frame all that time.
 private struct AttentionGlow: View {
     let color: Color
     let topRadius: CGFloat
     let bottomRadius: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var bright = false
 
+    /// Odd, so the autoreversing pulse ends lit.
+    private static let pulses = 5
+
     var body: some View {
+        let lit = bright || reduceMotion
         NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
-            .stroke(color.opacity(bright ? 1 : 0.45), lineWidth: 2)
-            .shadow(color: color.opacity(bright ? 0.6 : 0), radius: 8)
-            .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: bright)
+            .stroke(color.opacity(lit ? 1 : 0.45), lineWidth: 2)
+            .shadow(color: color.opacity(lit ? 0.6 : 0), radius: 8)
+            .animation(.easeInOut(duration: 0.8).repeatCount(Self.pulses, autoreverses: true), value: bright)
             .onAppear { bright = true }
             .allowsHitTesting(false)
     }

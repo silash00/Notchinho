@@ -49,7 +49,8 @@ extension NotchModule {
     func makeHeaderAccessory() -> AnyView? { nil }
 }
 
-/// What a running module can do with the notch.
+/// What a running module can do with the notch. Each module gets its own context, which
+/// tags what it posts so the registry can remove leftovers when the module stops.
 @MainActor
 struct ModuleContext {
     let showIsland: (Island) -> Void
@@ -59,6 +60,20 @@ struct ModuleContext {
     let showLiveActivity: (LiveActivity, _ priority: Int) -> Void
     /// Removes the activity with this id.
     let clearLiveActivity: (String) -> Void
+    /// Closes the open notch (e.g. after launching an app from it).
+    let closePanel: () -> Void
+}
+
+/// What the notch offers the registry; `owner` is the posting module's id.
+@MainActor
+struct ModuleHost {
+    let showIsland: (Island) -> Void
+    let dismissIsland: (UUID) -> Void
+    let showLiveActivity: (LiveActivity, _ priority: Int, _ owner: String) -> Void
+    let clearLiveActivity: (String) -> Void
+    /// Dismisses the islands and clears the live activities a module left behind.
+    let removeAll: (_ owner: String) -> Void
+    let closePanel: () -> Void
 }
 
 /// Owns every module and starts the ones that are available and enabled.
@@ -80,7 +95,13 @@ final class ModuleRegistry {
     ]
 
     private(set) var running: Set<String> = []
-    @ObservationIgnored private var context: ModuleContext?
+    @ObservationIgnored private var host: ModuleHost?
+
+    /// `cardRows` is read on every pointer event while the notch is open (to size the hot
+    /// zone), so it is cached; tracking invalidates it when `running` or anything a module's
+    /// `makeCard()` reads changes. Views read `cardRowsVersion` to see the invalidation.
+    private var cardRowsVersion = 0
+    @ObservationIgnored private var cachedCardRows: [[any NotchModule]]?
 
     private init() {}
 
@@ -91,6 +112,25 @@ final class ModuleRegistry {
     /// Running modules that have a card, grouped into rows: full-width cards alone,
     /// the others in pairs (in registry order).
     var cardRows: [[any NotchModule]] {
+        _ = cardRowsVersion
+        if let cachedCardRows { return cachedCardRows }
+        let rows = withObservationTracking {
+            computeCardRows()
+        } onChange: { [weak self] in
+            // Observed properties are main-actor state (`running`, module properties), so
+            // they change, and this runs, on the main thread.
+            MainActor.assumeIsolated { self?.invalidateCardRows() }
+        }
+        cachedCardRows = rows
+        return rows
+    }
+
+    private func invalidateCardRows() {
+        cachedCardRows = nil
+        cardRowsVersion &+= 1
+    }
+
+    private func computeCardRows() -> [[any NotchModule]] {
         var rows: [[any NotchModule]] = []
         var pending: (any NotchModule)?
         for module in activeModules where module.makeCard() != nil {
@@ -111,34 +151,54 @@ final class ModuleRegistry {
         modules.first { $0.id == id }
     }
 
-    func start(context: ModuleContext) {
-        self.context = context
+    func start(host: ModuleHost) {
+        guard self.host == nil else { return }
+        self.host = host
         sync()
     }
 
     /// Stops every running module (app quitting).
     func stopAll() {
         for module in modules where running.contains(module.id) {
-            module.stop()
+            stop(module)
         }
-        running.removeAll()
     }
 
     /// Starts or stops modules to match availability and the user's settings.
     func sync() {
-        guard let context else { return }
+        guard let host else { return }
         for module in modules {
             let shouldRun = module.isAvailable && AppSettings.shared.isModuleEnabled(module.id)
             if shouldRun, !running.contains(module.id) {
-                module.start(context: context)
+                module.start(context: context(for: module.id, host: host))
                 running.insert(module.id)
                 notchLog.notice("module \(module.id, privacy: .public) started")
             } else if !shouldRun, running.contains(module.id) {
-                module.stop()
-                running.remove(module.id)
+                stop(module)
                 notchLog.notice("module \(module.id, privacy: .public) stopped")
             }
         }
+    }
+
+    private func stop(_ module: any NotchModule) {
+        module.stop()
+        running.remove(module.id)
+        // A module should clean up after itself; this catches what it missed.
+        host?.removeAll(module.id)
+    }
+
+    private func context(for owner: String, host: ModuleHost) -> ModuleContext {
+        ModuleContext(
+            showIsland: { island in
+                var island = island
+                island.owner = owner
+                host.showIsland(island)
+            },
+            dismissIsland: host.dismissIsland,
+            showLiveActivity: { activity, priority in host.showLiveActivity(activity, priority, owner) },
+            clearLiveActivity: host.clearLiveActivity,
+            closePanel: host.closePanel
+        )
     }
 }
 

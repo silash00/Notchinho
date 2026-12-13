@@ -8,9 +8,19 @@ final class NotchManager {
     static let shared = NotchManager()
 
     private var controllers: [CGDirectDisplayID: NotchWindowController] = [:]
+    /// Display that gets islands and live activities; chosen when the controllers are built
+    /// so it doesn't move with keyboard focus.
+    private var primaryID: CGDirectDisplayID?
     private let islands = IslandQueue()
-    private var liveActivities: [String: (activity: LiveActivity, priority: Int)] = [:]
+    private var liveActivities: [String: (activity: LiveActivity, priority: Int, owner: String)] = [:]
     private var screenObserver: NSObjectProtocol?
+    /// Coalesces bursts of screen-parameter notifications (wake, display arrangement).
+    private var screenChangeTask: Task<Void, Never>?
+    /// What the controllers were built for; a notification that changes none of it is ignored.
+    private var displaySignature: [DisplaySignature] = []
+    private var welcomeIslandID: UUID?
+
+    private static let screenChangeDelay: Duration = .milliseconds(300)
 
     /// The highest-priority live activity, shown beside the closed notch.
     private var liveActivity: LiveActivity? {
@@ -24,11 +34,16 @@ final class NotchManager {
     private init() {}
 
     func start() {
+        guard screenObserver == nil else { return }
         islands.canPresent = { [weak self] in
             self?.primary?.viewModel.state != .open
         }
         islands.onChange = { [weak self] island in
-            self?.primary?.show(island: island)
+            guard let self else { return }
+            self.primary?.show(island: island)
+            if let island, island.id == self.welcomeIslandID, self.primary != nil {
+                AppSettings.shared.didShowWelcome = true
+            }
         }
         islands.defaultDuration = { AppSettings.shared.islandDuration }
         AppSettings.shared.onDisplaysChanged = { [weak self] in
@@ -41,23 +56,33 @@ final class NotchManager {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.rebuildControllers() }
+            MainActor.assumeIsolated { self?.screenParametersChanged() }
         }
 
-        ModuleRegistry.shared.start(context: ModuleContext(
+        ModuleRegistry.shared.start(host: ModuleHost(
             showIsland: { [weak self] island in
                 self?.show(island)
             },
             dismissIsland: { [weak self] id in
                 self?.islands.dismiss(id: id)
             },
-            showLiveActivity: { [weak self] activity, priority in
-                self?.liveActivities[activity.id] = (activity, priority)
+            showLiveActivity: { [weak self] activity, priority, owner in
+                self?.liveActivities[activity.id] = (activity, priority, owner)
                 self?.refreshLiveActivity()
             },
             clearLiveActivity: { [weak self] id in
                 self?.liveActivities[id] = nil
                 self?.refreshLiveActivity()
+            },
+            removeAll: { [weak self] owner in
+                guard let self else { return }
+                self.islands.dismissAll(owner: owner)
+                let before = self.liveActivities.count
+                self.liveActivities = self.liveActivities.filter { $0.value.owner != owner }
+                if self.liveActivities.count != before { self.refreshLiveActivity() }
+            },
+            closePanel: { [weak self] in
+                self?.closePrimary()
             }
         ))
 
@@ -89,12 +114,13 @@ final class NotchManager {
         primary?.close()
     }
 
+    /// Marked as shown once it actually reaches a display (see `islands.onChange`).
     private func showWelcomeOnFirstLaunch() {
-        let key = "didShowWelcome"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        UserDefaults.standard.set(true, forKey: key)
-        show(Island(symbol: "sparkles", tint: .yellow,
-                    title: "Notchinho is running", subtitle: "Hover the notch to open it", duration: 6))
+        guard !AppSettings.shared.didShowWelcome else { return }
+        let island = Island(symbol: "sparkles", tint: .yellow,
+                            title: "Notchinho is running", subtitle: "Hover the notch to open it", duration: 6)
+        welcomeIslandID = island.id
+        show(island)
     }
 
     #if DEBUG
@@ -128,19 +154,51 @@ final class NotchManager {
 
     // MARK: - Displays
 
-    /// The display with a physical notch, else the main display.
-    private var primaryScreen: NSScreen? {
-        NSScreen.screens.first(where: \.hasNotch) ?? NSScreen.main ?? NSScreen.screens.first
+    private struct DisplaySignature: Equatable {
+        let id: CGDirectDisplayID
+        let frame: CGRect
+        let closedSize: CGSize
+    }
+
+    /// The display with a physical notch, else the one with the menu bar (`screens[0]`).
+    /// Not `NSScreen.main`: that follows the key window, e.g. the Settings window.
+    private static var primaryScreen: NSScreen? {
+        NSScreen.screens.first(where: \.hasNotch) ?? NSScreen.screens.first
     }
 
     private var primary: NotchWindowController? {
-        primaryScreen?.displayID.flatMap { controllers[$0] }
+        primaryID.flatMap { controllers[$0] }
+    }
+
+    private static func currentDisplaySignature() -> [DisplaySignature] {
+        NSScreen.screens.compactMap { screen in
+            screen.displayID.map { DisplaySignature(id: $0, frame: screen.frame, closedSize: screen.closedNotchSize) }
+        }
+    }
+
+    private func screenParametersChanged() {
+        screenChangeTask?.cancel()
+        screenChangeTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.screenChangeDelay)
+            guard let self, !Task.isCancelled else { return }
+            self.screenChangeTask = nil
+            if Self.currentDisplaySignature() != self.displaySignature {
+                self.rebuildControllers()
+            } else {
+                // Same displays: keep the panels (and an open notch), just make sure they're
+                // still in front after a wake or a Space change.
+                self.controllers.values.forEach { $0.panel.orderFrontRegardless() }
+            }
+        }
     }
 
     private func rebuildControllers() {
         controllers.values.forEach { $0.teardown() }
         controllers.removeAll()
+        displaySignature = Self.currentDisplaySignature()
 
+        let primaryScreen = Self.primaryScreen
+        primaryID = primaryScreen?.displayID
         let screens = AppSettings.shared.showOnAllDisplays ? NSScreen.screens : [primaryScreen].compactMap { $0 }
         for screen in screens {
             guard let id = screen.displayID else { continue }
@@ -149,8 +207,8 @@ final class NotchManager {
 
         if let primary {
             primary.onHoverChange = { [weak self] hovering in
-                notchLog.notice("hover \(hovering ? "enter" : "leave", privacy: .public)")
-                hovering ? self?.islands.pauseCountdown() : self?.islands.resumeCountdown()
+                notchLog.debug("hover \(hovering ? "enter" : "leave", privacy: .public)")
+                self?.islands.isPaused = hovering
             }
             primary.onClosed = { [weak self] in
                 self?.islands.presentNextIfPossible()
@@ -159,7 +217,7 @@ final class NotchManager {
             primary.show(island: islands.current)
         }
         // The new windows start closed and not hovered: release anything that was waiting.
-        islands.resumeCountdown()
+        islands.isPaused = false
         islands.presentNextIfPossible()
     }
 }

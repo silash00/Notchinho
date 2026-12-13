@@ -1,6 +1,8 @@
 #if DEBUG
 import AppKit
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Debug helper: `Notchinho --snapshot <dir>` renders each notch state to PNG and quits.
 /// Lets you check the visuals without screen-recording permission.
@@ -22,38 +24,41 @@ enum SnapshotRenderer {
                 .frame(width: NotchViewModel.maximumOpenSize.width + 60, height: NotchViewModel.maximumOpenSize.height + 40)
                 .background(Color(white: 0.85))
                 .environment(\.colorScheme, .dark)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            if let image = renderer.nsImage,
-               let tiff = image.tiffRepresentation,
-               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                try? png.write(to: dir.appendingPathComponent("notch-\(state.rawValue).png"))
-            }
+            DebugImage.writePNG(view, to: dir.appendingPathComponent("notch-\(state.rawValue).png"))
         }
         NSApp.terminate(nil)
         return true
     }
 }
 
-/// Debug hooks driven from the command line, e.g.
-/// `swift -e 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("com.silash00.Notchinho.debug"), object: "island", userInfo: nil, deliverImmediately: true)'`
-/// Commands: island, hover-enter, hover-leave, toggle, settings, media-demo, media-pause,
-/// media-clear, battery:<percent>:<plugged 0|1>. Debug builds only; nothing here can answer
-/// a Claude Code permission request.
+/// Rendering helpers shared by `--snapshot` and `--demo`.
 @MainActor
-enum DebugCommands {
-    private static var observer: NSObjectProtocol?
+enum DebugImage {
+    /// Renders `view` at 2x.
+    static func render<V: View>(_ view: V) -> CGImage? {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        return renderer.cgImage
+    }
 
-    static func install() {
-        observer = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.silash00.Notchinho.debug"), object: nil, queue: .main
-        ) { note in
-            let command = note.object as? String ?? ""
-            MainActor.assumeIsolated {
-                notchLog.notice("debug command \(command, privacy: .public)")
-                NotchManager.shared.handleDebugCommand(command)
-            }
-        }
+    /// Writes `view` as an 8-bit sRGB PNG. `ImageRenderer` can hand back 16-bit images
+    /// (gradients, shadows), which doubles the size of the README images for nothing.
+    static func writePNG<V: View>(_ view: V, to url: URL) {
+        guard let image = render(view) else { return }
+        writePNG(image, to: url)
+    }
+
+    static func writePNG(_ image: CGImage, to url: URL) {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: image.width, height: image.height,
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard let flattened = context.makeImage(),
+              let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else { return }
+        CGImageDestinationAddImage(destination, flattened, nil)
+        CGImageDestinationFinalize(destination)
     }
 }
 #endif

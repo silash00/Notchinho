@@ -35,19 +35,21 @@ let notchLog = Logger(subsystem: "com.silash00.Notchinho", category: "notch")
 @Observable
 final class NotchViewModel {
     var state: NotchState = .closed {
-        didSet { if state != oldValue { notchLog.notice("state \(oldValue.rawValue, privacy: .public) -> \(self.state.rawValue, privacy: .public)") } }
+        didSet { if state != oldValue { notchLog.debug("state \(oldValue.rawValue, privacy: .public) -> \(self.state.rawValue, privacy: .public)") } }
     }
     var island: Island? {
-        didSet { if island?.id != oldValue?.id { notchLog.notice("island \(self.island?.title ?? "none", privacy: .private(mask: .hash))") } }
+        didSet { if island?.id != oldValue?.id { notchLog.debug("island \(self.island?.title ?? "none", privacy: .private(mask: .hash))") } }
     }
     var liveActivity: LiveActivity?
     var isHovering = false
 
     let closedSize: CGSize
+    @ObservationIgnored private let registry: ModuleRegistry
 
     /// Open panel: header plus each row of module cards (row height + 10 pt spacing).
+    /// Cheap enough for the pointer path: `cardRows` is cached by the registry.
     var openSize: CGSize {
-        let rows = ModuleRegistry.shared.cardRows.map { row in row.map(\.cardHeight).max() ?? 56 }
+        let rows = registry.cardRows.map { row in row.map(\.cardHeight).max() ?? 56 }
         return Self.openSize(rowHeights: rows)
     }
 
@@ -61,8 +63,9 @@ final class NotchViewModel {
         return CGSize(width: 600, height: 90 + rows.reduce(0) { $0 + $1 + 10 })
     }
 
-    init(closedSize: CGSize) {
+    init(closedSize: CGSize, registry: ModuleRegistry = .shared) {
         self.closedSize = closedSize
+        self.registry = registry
     }
 
     /// Width of each "ear" beside the closed notch while a live activity runs.

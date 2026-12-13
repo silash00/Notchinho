@@ -28,6 +28,11 @@ final class AppSettings {
         }
     }
 
+    /// Whether the "Notchinho is running" island has been shown (first launch).
+    @ObservationIgnored var didShowWelcome: Bool {
+        didSet { defaults.set(didShowWelcome, forKey: Key.didShowWelcome) }
+    }
+
     private var disabledModules: Set<String> {
         didSet { defaults.set(Array(disabledModules).sorted(), forKey: Key.disabledModules) }
     }
@@ -49,6 +54,7 @@ final class AppSettings {
         static let islandDuration = "islandDuration"
         static let showOnAllDisplays = "showOnAllDisplays"
         static let disabledModules = "disabledModules"
+        static let didShowWelcome = "didShowWelcome"
     }
 
     private init() {
@@ -60,6 +66,7 @@ final class AppSettings {
         openDelay = defaults.double(forKey: Key.openDelay)
         islandDuration = defaults.double(forKey: Key.islandDuration)
         showOnAllDisplays = defaults.bool(forKey: Key.showOnAllDisplays)
+        didShowWelcome = defaults.bool(forKey: Key.didShowWelcome)
         disabledModules = Set(defaults.stringArray(forKey: Key.disabledModules) ?? [])
     }
 }

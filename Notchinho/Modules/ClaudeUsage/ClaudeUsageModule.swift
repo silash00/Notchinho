@@ -538,7 +538,7 @@ final class ClaudeUsageModule: NotchModule {
         let statuses = sessions.values.map(\.status)
         if !approvals.isEmpty || !questions.isEmpty || statuses.contains(where: { if case .waiting = $0 { true } else { false } }) {
             context.showLiveActivity(LiveActivity(id: id, symbol: "sparkle", tint: .orange,
-                                                  trailing: .symbol("hand.raised.fill"), isActive: false), 30)
+                                                  trailing: .symbol("hand.raised.fill"), isActive: true), 30)
         } else if statuses.contains(where: { if case .working = $0 { true } else { false } }) {
             context.showLiveActivity(LiveActivity(id: id, symbol: "sparkle", tint: Self.accent,
                                                   trailing: .dots, isActive: true), 20)

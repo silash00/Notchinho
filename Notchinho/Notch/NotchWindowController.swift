@@ -19,6 +19,9 @@ final class NotchWindowController {
     /// Leaving the panel only closes it after the pointer has been inside since it opened,
     /// so opening from the menu bar doesn't immediately close again.
     private var pointerEnteredSinceOpen = false
+    /// Set when the notch closes (or an island goes away) under the pointer: it must leave
+    /// the hot zone before hovering opens the notch again, so it doesn't pop open by itself.
+    private var awaitingPointerExit = false
 
     private static let canvasPadding = CGSize(width: 60, height: 40)
     private static let minimumHotZoneWidth: CGFloat = 160
@@ -59,8 +62,8 @@ final class NotchWindowController {
     func teardown() {
         monitors.forEach(NSEvent.removeMonitor)
         monitors.removeAll()
-        openTask?.cancel()
-        closeTask?.cancel()
+        cancelOpen()
+        cancelClose()
         panel.orderOut(nil)
         panel.close()
     }
@@ -75,14 +78,14 @@ final class NotchWindowController {
     func show(island: Island?) {
         viewModel.island = island
         if viewModel.state != .open {
-            viewModel.state = island == nil ? .closed : .island
+            setClosedState(island == nil ? .closed : .island)
         }
         refreshPointer()
     }
 
     func open() {
         cancelOpen()
-        closeTask?.cancel()
+        cancelClose()
         viewModel.state = .open
         pointerEnteredSinceOpen = interactiveRect.contains(NSEvent.mouseLocation)
         refreshPointer()
@@ -90,11 +93,21 @@ final class NotchWindowController {
 
     func close() {
         cancelOpen()
-        closeTask?.cancel()
+        cancelClose()
         guard viewModel.state == .open else { return }
-        viewModel.state = viewModel.island == nil ? .closed : .island
+        setClosedState(viewModel.island == nil ? .closed : .island)
         refreshPointer()
         onClosed?()
+    }
+
+    /// Moves to `.closed` or `.island`. Ending up closed with the pointer already on the
+    /// notch (the close button, an island that went away) waits for it to leave first.
+    private func setClosedState(_ state: NotchState) {
+        let wasClosed = viewModel.state == .closed
+        viewModel.state = state
+        if state == .closed, !wasClosed, interactiveRect.contains(NSEvent.mouseLocation) {
+            awaitingPointerExit = true
+        }
     }
 
     func toggle() {
@@ -103,9 +116,11 @@ final class NotchWindowController {
 
     // MARK: - Geometry (screen coordinates)
 
+    /// The surface, plus one point above the top edge: `CGRect.contains` excludes `maxY`,
+    /// and a pointer pushed against the top of the screen can report exactly that.
     private func surfaceRect(_ size: CGSize) -> CGRect {
         CGRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height,
-               width: size.width, height: size.height)
+               width: size.width, height: size.height + 1)
     }
 
     /// Area that reacts to the pointer in the current state.
@@ -147,7 +162,10 @@ final class NotchWindowController {
     private func refreshPointer() {
         let inside = interactiveRect.contains(NSEvent.mouseLocation)
         // Only capture clicks over the notch surface; everything else falls through to the menu bar.
-        panel.ignoresMouseEvents = !inside
+        // Runs on every mouse move: only touch the window when it actually changes.
+        if panel.ignoresMouseEvents == inside {
+            panel.ignoresMouseEvents = !inside
+        }
 
         if inside != viewModel.isHovering {
             viewModel.isHovering = inside
@@ -156,13 +174,14 @@ final class NotchWindowController {
 
         switch viewModel.state {
         case .closed:
-            inside ? scheduleOpen() : cancelOpen()
+            if !inside { awaitingPointerExit = false }
+            inside && !awaitingPointerExit ? scheduleOpen() : cancelOpen()
         case .island:
             cancelOpen()
         case .open:
             if inside {
                 pointerEnteredSinceOpen = true
-                closeTask?.cancel()
+                cancelClose()
             } else if pointerEnteredSinceOpen {
                 scheduleClose()
             }
@@ -189,12 +208,20 @@ final class NotchWindowController {
         openTask = nil
     }
 
+    /// Like `scheduleOpen`, keeps the pending task: restarting it on every mouse move would
+    /// hold the notch open for as long as the pointer keeps moving outside it.
     private func scheduleClose() {
-        closeTask?.cancel()
+        guard closeTask == nil else { return }
         closeTask = Task { [weak self] in
             try? await Task.sleep(for: Self.closeDelay)
             guard let self, !Task.isCancelled else { return }
+            self.closeTask = nil
             if !self.interactiveRect.contains(NSEvent.mouseLocation) { self.close() }
         }
+    }
+
+    private func cancelClose() {
+        closeTask?.cancel()
+        closeTask = nil
     }
 }

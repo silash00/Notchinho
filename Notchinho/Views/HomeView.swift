@@ -8,8 +8,11 @@ struct HomeView: View {
     @State private var appeared = false
     /// Static renders (README screenshots) skip the entrance.
     @Environment(\.skipsEntrance) private var skipsEntrance
+    /// Static renders show this time instead of the clock, so they come out the same every run.
+    @Environment(\.fixedClockDate) private var fixedClockDate
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var rows: [[ModuleCardItem]] {
+    private func makeRows() -> [[ModuleCardItem]] {
         ModuleRegistry.shared.cardRows.map { row in
             row.compactMap { module in
                 module.makeCard().map {
@@ -20,15 +23,15 @@ struct HomeView: View {
     }
 
     var body: some View {
+        let rows = makeRows()
+        let shown = appeared || skipsEntrance || reduceMotion
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                TimelineView(.everyMinute) { context in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(context.date, format: .dateTime.hour().minute())
-                            .font(.system(size: 26, weight: .semibold, design: .rounded))
-                        Text(context.date, format: .dateTime.weekday(.wide).day().month(.wide))
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.6))
+                if let fixedClockDate {
+                    ClockText(date: fixedClockDate)
+                } else {
+                    TimelineView(.everyMinute) { context in
+                        ClockText(date: context.date)
                     }
                 }
                 Spacer()
@@ -45,16 +48,18 @@ struct HomeView: View {
                 #endif
                 HeaderButton(symbol: "xmark", help: "Close", action: onClose)
             }
-            .entrance(appeared || skipsEntrance, index: 0)
+            .entrance(shown, index: 0)
 
             if rows.isEmpty {
                 Text("Turn on modules in Settings.")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.5))
             }
-            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+            // Rows are identified by their modules, so a card appearing (AirPods connecting)
+            // doesn't give every later row a new identity and reset its state.
+            ForEach(Array(rows.enumerated()), id: \.element.rowID) { index, row in
                 CardRow(items: row)
-                    .entrance(appeared || skipsEntrance, index: index + 1)
+                    .entrance(shown, index: index + 1)
             }
             Spacer(minLength: 0)
         }
@@ -64,8 +69,27 @@ struct HomeView: View {
     }
 }
 
+private struct ClockText: View {
+    let date: Date
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(date, format: .dateTime.hour().minute())
+                .font(.system(size: 26, weight: .semibold, design: .rounded))
+            Text(date, format: .dateTime.weekday(.wide).day().month(.wide))
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.6))
+        }
+    }
+}
+
 extension EnvironmentValues {
     @Entry var skipsEntrance = false
+    @Entry var fixedClockDate: Date? = nil
+}
+
+private extension Array where Element == ModuleCardItem {
+    var rowID: String { map(\.id).joined(separator: "+") }
 }
 
 private extension View {
@@ -117,6 +141,7 @@ private struct HeaderButton: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 

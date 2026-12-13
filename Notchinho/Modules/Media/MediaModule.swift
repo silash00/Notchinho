@@ -64,7 +64,8 @@ final class MediaModule: NotchModule {
                 symbol: "music.note", image: new.artwork, tint: new.accent ?? .pink,
                 title: new.title,
                 subtitle: [new.artist, new.album].compactMap { $0 }.joined(separator: " — "),
-                duration: 3
+                duration: 3,
+                replaceKey: "media.track"
             ))
         }
         receivedFirstUpdate = true

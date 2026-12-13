@@ -14,4 +14,9 @@ enum LaunchAtLogin {
             try SMAppService.mainApp.unregister()
         }
     }
+
+    /// System Settings → General → Login Items, where a pending login item is approved.
+    static func openSystemSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
 }

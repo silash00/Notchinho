@@ -28,9 +28,14 @@ private struct GeneralSettingsView: View {
                     set: { setLaunchAtLogin($0) }
                 ))
                 if launchStatus == .requiresApproval {
-                    Text("Approve Notchinho in System Settings → General → Login Items.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text("Approve Notchinho in System Settings → General → Login Items.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open Login Items") { LaunchAtLogin.openSystemSettings() }
+                            .controlSize(.small)
+                    }
                 }
                 if let launchError {
                     Text(launchError)
@@ -64,6 +69,10 @@ private struct GeneralSettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear { launchStatus = LaunchAtLogin.status }
+        // Approving the login item happens in System Settings: re-read it on coming back.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launchStatus = LaunchAtLogin.status
+        }
     }
 
     private func setLaunchAtLogin(_ enabled: Bool) {

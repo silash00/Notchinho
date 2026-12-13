@@ -24,6 +24,7 @@ final class AppsModule: NotchModule {
     private(set) var running = Set<String>()
 
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var context: ModuleContext?
 
     private static let storageKey = "apps.favorites"
     /// Starts empty: you pick the apps (+ in the header, or Settings → Modules → Apps).
@@ -41,6 +42,7 @@ final class AppsModule: NotchModule {
     }
 
     func start(context: ModuleContext) {
+        self.context = context
         refreshRunning()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -53,6 +55,7 @@ final class AppsModule: NotchModule {
     func stop() {
         observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         observers.removeAll()
+        context = nil
     }
 
     func makeHeaderAccessory() -> AnyView? { AnyView(AppsRow(module: self)) }
@@ -68,7 +71,7 @@ final class AppsModule: NotchModule {
         } else {
             NSWorkspace.shared.openApplication(at: app.url, configuration: NSWorkspace.OpenConfiguration())
         }
-        NotchManager.shared.closePrimary()
+        context?.closePanel()
     }
 
     /// Lets the user pick apps from /Applications.

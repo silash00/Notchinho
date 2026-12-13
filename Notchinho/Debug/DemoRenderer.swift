@@ -70,7 +70,7 @@ enum DemoRenderer {
             LiveActivity(id: "media", image: artwork, symbol: "music.note", isActive: true),
             LiveActivity(id: "claude", symbol: "sparkle", tint: Color(red: 0.85, green: 0.47, blue: 0.34),
                          trailing: .dots, isActive: true),
-            LiveActivity(id: "claude", symbol: "sparkle", tint: .orange, trailing: .symbol("hand.raised.fill"), isActive: false),
+            LiveActivity(id: "claude", symbol: "sparkle", tint: .orange, trailing: .symbol("hand.raised.fill"), isActive: true),
         ].compactMap { activity -> NSImage? in
             let model = model(state: .closed)
             model.liveActivity = activity
@@ -78,6 +78,8 @@ enum DemoRenderer {
         }
         save(Grid(images: ears, columns: 1, cell: CGSize(width: 720, height: 52)), to: dir, name: "live-activities")
 
+        // The modules were never started: don't let `applicationWillTerminate` stop them.
+        ModuleRegistry.shared.demoActivate([])
         NSApp.terminate(nil)
         return true
     }
@@ -154,17 +156,22 @@ enum DemoRenderer {
 
     // MARK: - Rendering
 
+    /// Rendered at 2x, sized in points (the grids lay the images out by `size`).
     private static func image<V: View>(_ view: V) -> NSImage? {
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        return renderer.nsImage
+        guard let image = DebugImage.render(view) else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: image.width / 2, height: image.height / 2))
     }
 
     private static func save<V: View>(_ view: V, to dir: URL, name: String) {
-        guard let image = image(view), let tiff = image.tiffRepresentation,
-              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
-        try? png.write(to: dir.appendingPathComponent("\(name).png"))
+        DebugImage.writePNG(view, to: dir.appendingPathComponent("\(name).png"))
     }
+
+    /// The clock in the open notch, fixed so `make demo` output only changes when the UI
+    /// does. Matches the fake menu bar ("Sat 15:42").
+    fileprivate static let clockDate: Date = {
+        let components = DateComponents(year: 2026, month: 3, day: 14, hour: 15, minute: 42)
+        return Calendar.current.date(from: components) ?? Date(timeIntervalSince1970: 0)
+    }()
 }
 
 /// A slice of a Mac screen: wallpaper, menu bar and the notch on top.
@@ -183,6 +190,7 @@ private struct Scene: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .environment(\.colorScheme, .dark)
         .environment(\.skipsEntrance, true)
+        .environment(\.fixedClockDate, DemoRenderer.clockDate)
     }
 }
 
