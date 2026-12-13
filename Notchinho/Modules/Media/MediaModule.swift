@@ -208,16 +208,25 @@ private struct ProgressBar: View {
                 Text(Self.format(shownPosition))
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.15))
+                        Capsule().fill(.white.opacity(active ? 0.25 : 0.15))
+                            .frame(height: active ? 6 : 3)
                         Capsule().fill(.white.opacity(active ? 1 : 0.8))
-                            .frame(width: proxy.size.width * fraction)
+                            .frame(width: proxy.size.width * fraction, height: active ? 6 : 3)
+                        // Playhead knob: shown while hovering or dragging, so it's clear where
+                        // the bar can be grabbed.
+                        Circle()
+                            .fill(.white)
+                            .shadow(color: .black.opacity(0.5), radius: 2)
+                            .frame(width: 12, height: 12)
+                            .scaleEffect(active ? (dragFraction != nil ? 1.15 : 1) : 0.01)
+                            .opacity(active ? 1 : 0)
+                            .offset(x: proxy.size.width * fraction - 6) // after scaling, so it stays on the playhead
                     }
-                    .frame(height: active ? 5 : 3)
                     .frame(maxHeight: .infinity) // centred in a taller, easier-to-grab area
                     .contentShape(Rectangle())
                     .gesture(seekGesture(width: proxy.size.width), including: canSeek ? .all : .none)
                 }
-                .frame(height: 12)
+                .frame(height: 14)
                 .onHover { isHovering = $0 }
                 .animation(.easeOut(duration: 0.15), value: active)
                 Text(Self.format(track.duration))
