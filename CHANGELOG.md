@@ -6,6 +6,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ### Adicionado
 
+- Now Playing: clique ou arraste a barra de progresso para pular para outro ponto da música.
 - Testes automatizados (`make test`, também no CI): leitura dos eventos do Claude Code e resumos de aprovação, instalação dos hooks no `settings.json`, contagem de tokens, fila de ilhas, o socket com o script de hook real e as respostas a aprovações e perguntas.
 
 ### Corrigido

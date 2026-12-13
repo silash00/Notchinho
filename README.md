@@ -58,7 +58,7 @@ Cada módulo pode ser ligado ou desligado em **Settings → Modules**.
 | Módulo | O que faz |
 |---|---|
 | **Apps** | Seus apps favoritos em ícones pequenos no cabeçalho do painel: clique para abrir ou trazer para frente. Você escolhe quais (botão **+** ou Settings) |
-| **Now Playing** | Capa, título, progresso e controles (anterior, tocar/pausar, próxima) de qualquer player: Music, Spotify, navegadores… Ilha ao trocar de faixa e capa ao lado do notch enquanto toca |
+| **Now Playing** | Capa, título, barra de progresso (clique ou arraste para pular) e controles (anterior, tocar/pausar, próxima) de qualquer player: Music, Spotify, navegadores… Ilha ao trocar de faixa e capa ao lado do notch enquanto toca |
 | **Claude Code** | % usado da sessão de 5 h e da semana (como o `/usage`), tokens do dia e dos últimos 30 dias. Mostra o que cada sessão e seus subagentes estão fazendo, avisa quando uma tarefa termina ou quando o Claude espera você, permite **aprovar permissões e responder às perguntas do Claude direto no notch**, e um clique leva ao terminal da sessão |
 | **Calendar** | Próximo evento com botão **Join** para Meet, Zoom, Teams, Webex e FaceTime. Ilha minutos antes de cada reunião |
 | **Weather** | Condição atual, temperatura, mínima e máxima e chance de chuva, para a sua localização ou uma cidade escolhida |

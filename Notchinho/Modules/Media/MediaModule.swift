@@ -48,6 +48,16 @@ final class MediaModule: NotchModule {
         adapter?.send(command)
     }
 
+    /// Jumps to a position in the current track. The bar moves right away; the player's
+    /// own update follows through the stream.
+    func seek(to seconds: Double) {
+        guard let duration = nowPlaying?.duration, duration > 0 else { return }
+        let position = min(max(seconds, 0), duration)
+        adapter?.seek(to: position)
+        nowPlaying?.elapsed = position
+        nowPlaying?.timestamp = Date()
+    }
+
     func openPlayer() {
         guard let bundle = nowPlaying?.bundleIdentifier,
               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return }
@@ -131,7 +141,7 @@ private struct MediaCard: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
-                    ProgressBar(track: track)
+                    ProgressBar(track: track) { module.seek(to: $0) }
                 }
 
                 HStack(spacing: 14) {
@@ -177,32 +187,69 @@ private struct Artwork: View {
     }
 }
 
+/// Elapsed / total time with a bar you can click or drag to seek.
 private struct ProgressBar: View {
     let track: NowPlaying
+    let onSeek: (Double) -> Void
+
+    /// Where the pointer is while dragging (0…1); the bar follows it instead of playback.
+    @State private var dragFraction: Double?
+    @State private var isHovering = false
+
+    private var canSeek: Bool { (track.duration ?? 0) > 0 }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let position = track.position(at: context.date)
+            let fraction = dragFraction ?? playbackFraction(at: context.date)
+            let shownPosition = dragFraction.flatMap { fraction in track.duration.map { $0 * fraction } }
+                ?? track.position(at: context.date)
+            let active = canSeek && (isHovering || dragFraction != nil)
             HStack(spacing: 6) {
-                Text(Self.format(position))
+                Text(Self.format(shownPosition))
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule().fill(.white.opacity(0.15))
-                        Capsule().fill(.white.opacity(0.8))
-                            .frame(width: proxy.size.width * fraction(position))
+                        Capsule().fill(.white.opacity(active ? 1 : 0.8))
+                            .frame(width: proxy.size.width * fraction)
                     }
+                    .frame(height: active ? 5 : 3)
+                    .frame(maxHeight: .infinity) // centred in a taller, easier-to-grab area
+                    .contentShape(Rectangle())
+                    .gesture(seekGesture(width: proxy.size.width), including: canSeek ? .all : .none)
                 }
-                .frame(height: 3)
+                .frame(height: 12)
+                .onHover { isHovering = $0 }
+                .animation(.easeOut(duration: 0.15), value: active)
                 Text(Self.format(track.duration))
             }
             .font(.system(size: 9).monospacedDigit())
             .foregroundStyle(.white.opacity(0.5))
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Playback position")
+        .accessibilityValue("\(Self.format(track.position())) of \(Self.format(track.duration))")
     }
 
-    private func fraction(_ position: Double?) -> CGFloat {
-        guard let position, let duration = track.duration, duration > 0 else { return 0 }
-        return CGFloat(min(max(position / duration, 0), 1))
+    /// Click or drag anywhere on the bar; the seek is sent once, when the pointer is released.
+    private func seekGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                dragFraction = Self.clamp(value.location.x / max(width, 1))
+            }
+            .onEnded { value in
+                let fraction = Self.clamp(value.location.x / max(width, 1))
+                dragFraction = nil
+                if let duration = track.duration { onSeek(duration * fraction) }
+            }
+    }
+
+    private func playbackFraction(at date: Date) -> CGFloat {
+        guard let position = track.position(at: date), let duration = track.duration, duration > 0 else { return 0 }
+        return Self.clamp(position / duration)
+    }
+
+    private static func clamp(_ value: Double) -> CGFloat {
+        CGFloat(min(max(value, 0), 1))
     }
 
     private static func format(_ seconds: Double?) -> String {

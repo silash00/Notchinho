@@ -113,9 +113,20 @@ final class MediaRemoteAdapter {
     }
 
     func send(_ command: Command) {
+        run(["send", String(command.rawValue)])
+    }
+
+    /// Jumps to `seconds` into the current track (the adapter takes microseconds).
+    func seek(to seconds: Double) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        run(["seek", String(Int64(seconds * 1_000_000))])
+    }
+
+    /// One-shot adapter command; the stream reports the result.
+    private func run(_ arguments: [String]) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        task.arguments = [script.path, framework.path, "send", String(command.rawValue)]
+        task.arguments = [script.path, framework.path] + arguments
         task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
         try? task.run()
