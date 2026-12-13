@@ -12,8 +12,9 @@ enum ClaudeHookInstaller {
     /// question can be answered from the notch (the generic `PreToolUse` hook doesn't wait).
     static let questionEvent = "AskUserQuestion"
 
-    /// Home folder every path below is built from. Only tests change it (to a temporary folder).
-    nonisolated(unsafe) static var home = FileManager.default.homeDirectoryForCurrentUser
+    /// Home folder every path below is built from. Tests bind a temporary folder for the
+    /// duration of one test (`$home.withValue`), so parallel tests can't see each other's.
+    @TaskLocal static var home = FileManager.default.homeDirectoryForCurrentUser
 
     static var supportDirectory: URL {
         home.appendingPathComponent("Library/Application Support/Notchinho", isDirectory: true)
@@ -120,20 +121,24 @@ enum ClaudeHookInstaller {
     }
 
     static func install() throws {
+        try refuseRealHomeUnderTests()
+        // Check the settings first: settings in a shape we don't expect are left alone, and
+        // so is everything else (no script, no backup).
+        var settings = try readSettings()
+        guard settings["hooks"] == nil || settings["hooks"] is [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var hooks = settings["hooks"] as? [String: Any] ?? [:]
+        for event in events where hooks[event] != nil && !(hooks[event] is [[String: Any]]) {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+
         try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
-        var settings = try readSettings()
         backupOnce()
-        guard settings["hooks"] == nil || settings["hooks"] is [String: Any] else {
-            throw CocoaError(.fileReadCorruptFile) // unexpected format: don't touch it
-        }
-        var hooks = settings["hooks"] as? [String: Any] ?? [:]
         for event in events {
-            if hooks[event] != nil, !(hooks[event] is [[String: Any]]) {
-                throw CocoaError(.fileReadCorruptFile)
-            }
             hooks[event] = removingOurs(from: hooks[event] as? [[String: Any]] ?? []) + groups(for: event)
         }
         settings["hooks"] = hooks
@@ -141,6 +146,7 @@ enum ClaudeHookInstaller {
     }
 
     static func uninstall() throws {
+        try refuseRealHomeUnderTests()
         var settings = try readSettings()
         guard var hooks = settings["hooks"] as? [String: Any] else { return }
         for (event, value) in hooks {
@@ -212,6 +218,19 @@ enum ClaudeHookInstaller {
         let backup = settingsURL.deletingLastPathComponent().appendingPathComponent("settings.json.before-notchinho")
         guard !FileManager.default.fileExists(atPath: backup.path),
               FileManager.default.fileExists(atPath: settingsURL.path) else { return }
-        try? FileManager.default.copyItem(at: settingsURL, to: backup)
+        // Copy the file itself: copying a symlink (dotfile managers) would only copy the link,
+        // and the "backup" would then show the settings as we changed them.
+        try? FileManager.default.copyItem(at: settingsURL.resolvingSymlinksInPath(), to: backup)
+    }
+
+    /// Unit tests run inside the app and must bind a temporary `home`; a test that forgot to
+    /// fails here instead of editing the real ~/.claude. Does nothing outside tests.
+    private static func refuseRealHomeUnderTests() throws {
+        #if DEBUG
+        if AppDelegate.isRunningTests,
+           home.standardizedFileURL == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        #endif
     }
 }

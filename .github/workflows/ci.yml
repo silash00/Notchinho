@@ -66,15 +66,16 @@ jobs:
       - name: Build Debug
         run: |
           xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Debug \
-            -derivedDataPath build.noindex -destination 'platform=macOS' \
+            -derivedDataPath build.noindex -destination 'platform=macOS,arch=arm64' \
             SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build
 
       # Hosted in the Debug app, which skips its normal startup under tests (no socket, no
       # ~/.claude). The hook-script tests use /bin/sh and /usr/bin/nc like Claude Code does.
+      # The runner is Apple Silicon; a plain 'platform=macOS' could also match a Rosetta destination.
       - name: Test
         run: |
           xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Debug \
-            -derivedDataPath build.noindex -destination 'platform=macOS' \
+            -derivedDataPath build.noindex -destination 'platform=macOS,arch=arm64' \
             SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
 
       # A generic destination builds every architecture (Apple Silicon + Intel); a concrete

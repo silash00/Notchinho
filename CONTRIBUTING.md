@@ -17,7 +17,7 @@ Para uma assinatura estável no seu Mac (evita pedir permissões a cada build), 
 ## Antes de abrir um PR
 
 - `make build` sem erros nem avisos (o projeto usa Swift 6 com concorrência estrita).
-- `make test` passando. Mudou a leitura dos eventos do Claude Code, o instalador dos hooks, o socket, a fila de ilhas ou a contagem de tokens? Inclua um teste em `NotchinhoTests/`.
+- `make test` passando. Mudou a leitura dos eventos do Claude Code, o instalador dos hooks, o socket, as aprovações e perguntas do módulo Claude Code, a fila de ilhas ou a contagem de tokens? Inclua um teste em `NotchinhoTests/`.
 - Teste no app de verdade (`make run`).
 - **Não mude** chaves do `UserDefaults`, caminhos em `~/Library/Application Support/Notchinho` nem o protocolo dos hooks do Claude Code sem uma migração. Quem já usa o app não pode perder configurações.
 - Se a interface mudou, gere as imagens do README de novo com `make demo`. Elas usam dados fictícios.

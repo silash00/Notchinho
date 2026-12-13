@@ -2,6 +2,8 @@ APP := build.noindex/Build/Products/Debug/Notchinho.app
 
 RELEASE_APP := build.noindex/Build/Products/Release/Notchinho.app
 
+TEST_RESULTS := build.noindex/TestResults.xcresult
+
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 ADAPTER := Vendor/MediaRemoteAdapter/VERSION
@@ -27,8 +29,13 @@ build: project
 	$(XCODEBUILD) -configuration Debug build
 
 # Unit and integration tests (Swift Testing). Never touches the real socket or ~/.claude.
+# -quiet hides which expectation failed, so the failures are printed from the result bundle.
 test: project
-	$(XCODEBUILD) -configuration Debug test
+	@rm -rf $(TEST_RESULTS)
+	@$(XCODEBUILD) -configuration Debug -resultBundlePath $(TEST_RESULTS) test || { \
+		xcrun xcresulttool get test-results summary --path $(TEST_RESULTS) | sed -n '/"testFailures"/,/^  \]/p'; \
+		exit 1; }
+	@xcrun xcresulttool get test-results summary --path $(TEST_RESULTS) | grep -E '^  "(passedTests|failedTests|skippedTests)"'
 
 run: build
 	-pkill -x Notchinho

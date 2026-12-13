@@ -2,60 +2,95 @@ import Foundation
 import Testing
 @testable import Notchinho
 
-/// Runs against a temporary home folder; serialized because the installer's home is global.
-extension InstallerHomeSuites {
-@Suite("Hook installer")
-final class ClaudeHookInstallerTests {
-    private let home: URL
-    private let originalHome = ClaudeHookInstaller.home
+/// Each test runs against its own temporary home folder (see `TemporaryHome`).
+@Suite("Hook installer", .temporaryHome)
+struct ClaudeHookInstallerTests {
     private var settingsURL: URL { ClaudeHookInstaller.settingsURL }
+    private var backupURL: URL {
+        settingsURL.deletingLastPathComponent().appendingPathComponent("settings.json.before-notchinho")
+    }
+    private var scriptExists: Bool { FileManager.default.fileExists(atPath: ClaudeHookInstaller.scriptURL.path) }
+    private static let marker = "Notchinho/claude-hook.sh"
+    private static var theirHook: [String: Any] { ["type": "command", "command": "/usr/local/bin/their-hook"] }
 
-    init() throws {
-        home = try makeTemporaryFolder()
-        ClaudeHookInstaller.home = home
-        try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+    private func makeClaudeFolder() throws {
+        _ = try temporaryHome() // never the real ~/.claude
+        try FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     }
 
-    deinit {
-        ClaudeHookInstaller.home = originalHome
-        try? FileManager.default.removeItem(at: home)
+    /// Writes settings.json as the user (or another tool) left it.
+    private func writeSettings(_ contents: Data) throws {
+        try makeClaudeFolder()
+        try contents.write(to: settingsURL)
     }
 
-    private func writeSettings(_ object: [String: Any]) throws {
-        try JSONSerialization.data(withJSONObject: object).write(to: settingsURL)
+    private func writeSettings(_ object: Any) throws {
+        try writeSettings(try JSONSerialization.data(withJSONObject: object))
     }
 
     private func readSettings() throws -> [String: Any] {
         try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as? [String: Any])
     }
 
-    private func commands(_ settings: [String: Any], event: String) -> [String] {
-        let groups = (settings["hooks"] as? [String: Any])?[event] as? [[String: Any]] ?? []
-        return groups.flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
+    private func groups(_ settings: [String: Any], event: String) -> [[String: Any]] {
+        (settings["hooks"] as? [String: Any])?[event] as? [[String: Any]] ?? []
     }
+
+    private func commands(_ settings: [String: Any], event: String) -> [String] {
+        groups(settings, event: event).flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
+    }
+
+    /// Our hook entry in the group matching `matcher` for `event`.
+    private func ourHook(_ settings: [String: Any], event: String, matcher: String = "") throws -> [String: Any] {
+        let group = try #require(groups(settings, event: event).first { $0["matcher"] as? String == matcher })
+        let hooks = try #require(group["hooks"] as? [[String: Any]])
+        return try #require(hooks.first { ($0["command"] as? String)?.contains(Self.marker) == true })
+    }
+
+    // MARK: Installing
 
     @Test func installsEveryEventAndTheScript() throws {
         try ClaudeHookInstaller.install()
         let settings = try readSettings()
         for event in ClaudeHookInstaller.events {
-            #expect(commands(settings, event: event).contains { $0.contains("Notchinho/claude-hook.sh") }, "\(event)")
+            #expect(commands(settings, event: event).contains { $0.contains(Self.marker) }, "\(event)")
         }
-        // The question hook only matches AskUserQuestion and waits for an answer.
-        let preToolUse = (settings["hooks"] as? [String: Any])?["PreToolUse"] as? [[String: Any]] ?? []
-        #expect(preToolUse.contains { $0["matcher"] as? String == "AskUserQuestion" })
-
-        let script = ClaudeHookInstaller.scriptURL.path
-        #expect(FileManager.default.isExecutableFile(atPath: script))
+        #expect(FileManager.default.isExecutableFile(atPath: ClaudeHookInstaller.scriptURL.path))
         #expect(ClaudeHookInstaller.isInstalled)
         #expect(!ClaudeHookInstaller.needsUpgrade)
     }
 
+    /// Claude Code kills a hook after its own default timeout; hooks that wait for the user
+    /// must outlast the script's wait so the notch keeps the prompt for the whole time.
+    @Test func hooksThatWaitForTheUserOutlastTheApprovalTimeout() throws {
+        try ClaudeHookInstaller.install()
+        let settings = try readSettings()
+        let approval = try ourHook(settings, event: "PermissionRequest")
+        let question = try ourHook(settings, event: "PreToolUse", matcher: "AskUserQuestion")
+        for hook in [approval, question] {
+            #expect(hook["timeout"] as? Int == ClaudeHookInstaller.approvalTimeout + 15)
+            #expect((hook["statusMessage"] as? String)?.isEmpty == false)
+        }
+        #expect((approval["command"] as? String)?.hasSuffix("' PermissionRequest") == true)
+        #expect((question["command"] as? String)?.hasSuffix("' AskUserQuestion") == true)
+        // Events that don't wait keep Claude Code's default timeout.
+        #expect(try ourHook(settings, event: "Stop")["timeout"] == nil)
+    }
+
+    @Test func installingTwiceChangesNothing() throws {
+        try ClaudeHookInstaller.install()
+        let first = try Data(contentsOf: settingsURL)
+        try ClaudeHookInstaller.install()
+        #expect(try Data(contentsOf: settingsURL) == first)
+    }
+
+    // MARK: The user's settings are safe
+
     @Test func keepsTheUsersOtherSettingsAndHooks() throws {
-        let theirs: [String: Any] = ["type": "command", "command": "/usr/local/bin/their-hook"]
         try writeSettings([
             "model": "opus",
             "env": ["API_KEY": "secret"],
-            "hooks": ["Stop": [["matcher": "", "hooks": [theirs]]], "PreCompact": [["hooks": [theirs]]]],
+            "hooks": ["Stop": [["matcher": "", "hooks": [Self.theirHook]]], "PreCompact": [["hooks": [Self.theirHook]]]],
         ])
         try ClaudeHookInstaller.install()
         var settings = try readSettings()
@@ -70,30 +105,29 @@ final class ClaudeHookInstallerTests {
         #expect(commands(settings, event: "PreCompact") == ["/usr/local/bin/their-hook"])
         #expect(commands(settings, event: "SessionStart").isEmpty)
         #expect(!ClaudeHookInstaller.isInstalled)
-        #expect(!FileManager.default.fileExists(atPath: ClaudeHookInstaller.scriptURL.path))
+        #expect(!scriptExists)
     }
 
-    @Test func installingTwiceChangesNothing() throws {
+    /// A user hook added to one of our groups (by hand, or by another tool) survives both
+    /// install and uninstall.
+    @Test func keepsUserHooksThatShareAGroupWithOurs() throws {
+        let ours: [String: Any] = ["type": "command", "command": "'/old/Notchinho/claude-hook.sh' Stop"]
+        try writeSettings(["hooks": ["Stop": [["matcher": "", "hooks": [Self.theirHook, ours]]]]])
         try ClaudeHookInstaller.install()
-        let first = try Data(contentsOf: settingsURL)
-        try ClaudeHookInstaller.install()
-        #expect(try Data(contentsOf: settingsURL) == first)
+        #expect(commands(try readSettings(), event: "Stop").contains("/usr/local/bin/their-hook"))
+
+        try ClaudeHookInstaller.uninstall()
+        #expect(commands(try readSettings(), event: "Stop") == ["/usr/local/bin/their-hook"])
     }
 
-    @Test func refusesSettingsInAnUnexpectedShape() throws {
-        try writeSettings(["hooks": "not a dictionary"])
-        let before = try Data(contentsOf: settingsURL)
+    @Test("Settings in an unexpected shape are left alone, and nothing else is written",
+          arguments: [#"{"hooks": "not a dictionary"}"#, #"{"hooks": {"Stop": "not a list"}}"#, "[1, 2]", "{ broken"])
+    func refusesUnexpectedSettings(_ contents: String) throws {
+        try writeSettings(Data(contents.utf8))
         #expect(throws: (any Error).self) { try ClaudeHookInstaller.install() }
-        #expect(try Data(contentsOf: settingsURL) == before)
-
-        try writeSettings(["hooks": ["Stop": "not a list"]])
-        #expect(throws: (any Error).self) { try ClaudeHookInstaller.install() }
-    }
-
-    @Test func refusesSettingsThatAreNotJSON() throws {
-        try Data("{ broken".utf8).write(to: settingsURL)
-        #expect(throws: (any Error).self) { try ClaudeHookInstaller.install() }
-        #expect(try String(contentsOf: settingsURL, encoding: .utf8) == "{ broken")
+        #expect(try String(contentsOf: settingsURL, encoding: .utf8) == contents)
+        #expect(!scriptExists)
+        #expect(!FileManager.default.fileExists(atPath: backupURL.path))
     }
 
     @Test func keepsFilePermissions() throws {
@@ -104,27 +138,40 @@ final class ClaudeHookInstallerTests {
         #expect(mode == 0o600)
     }
 
-    @Test func writesThroughASymlink() throws {
-        let real = home.appendingPathComponent("dotfiles-settings.json")
-        try Data("{}".utf8).write(to: real)
-        try FileManager.default.createSymbolicLink(at: settingsURL, withDestinationURL: real)
-        try ClaudeHookInstaller.install()
-        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: settingsURL.path) == real.path)
-        #expect(String(decoding: try Data(contentsOf: real), as: UTF8.self).contains("claude-hook.sh"))
-    }
-
-    @Test func keepsABackupOfTheOriginalSettings() throws {
+    @Test func keepsABackupOfTheOriginalSettingsOnce() throws {
         try writeSettings(["model": "opus"])
         try ClaudeHookInstaller.install()
-        let backup = settingsURL.deletingLastPathComponent().appendingPathComponent("settings.json.before-notchinho")
-        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: backup)) as? [String: Any]
+        // Later installs (upgrades, reconnecting) must not replace the original copy.
+        var settings = try readSettings()
+        settings["model"] = "sonnet"
+        try writeSettings(settings)
+        try ClaudeHookInstaller.install()
+
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: backupURL)) as? [String: Any]
         #expect(saved?["model"] as? String == "opus")
         #expect(saved?["hooks"] == nil)
     }
 
-    @Test func upgradesHooksInstalledByAnOlderVersion() throws {
+    /// Dotfile managers keep settings.json as a symlink: we write through it, and the backup
+    /// is a copy of the file, not of the link.
+    @Test func writesThroughASymlinkAndBacksUpTheFile() throws {
+        try makeClaudeFolder()
+        let real = try temporaryHome().appendingPathComponent("dotfiles-settings.json")
+        try Data(#"{"model":"opus"}"#.utf8).write(to: real)
+        try FileManager.default.createSymbolicLink(at: settingsURL, withDestinationURL: real)
         try ClaudeHookInstaller.install()
-        // An older version's script, and its PermissionRequest hook without timeout.
+
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: settingsURL.path) == real.path)
+        #expect(String(decoding: try Data(contentsOf: real), as: UTF8.self).contains("claude-hook.sh"))
+        let backupType = try FileManager.default.attributesOfItem(atPath: backupURL.path)[.type] as? FileAttributeType
+        #expect(backupType == .typeRegular)
+        #expect(try String(contentsOf: backupURL, encoding: .utf8) == #"{"model":"opus"}"#)
+    }
+
+    // MARK: Upgrades
+
+    @Test func upgradesTheScriptOfAnOlderVersion() throws {
+        try ClaudeHookInstaller.install()
         try "#!/bin/sh\nexit 0\n".write(to: ClaudeHookInstaller.scriptURL, atomically: true, encoding: .utf8)
         #expect(ClaudeHookInstaller.needsUpgrade)
 
@@ -133,11 +180,28 @@ final class ClaudeHookInstallerTests {
         #expect(try String(contentsOf: ClaudeHookInstaller.scriptURL, encoding: .utf8).contains("claude.sock"))
     }
 
+    @Test func upgradesHookEntriesOfAnOlderVersion() throws {
+        try ClaudeHookInstaller.install()
+        // An older version's PermissionRequest hook: no timeout or status message.
+        var settings = try readSettings()
+        var hooks = try #require(settings["hooks"] as? [String: Any])
+        let command = try #require(try ourHook(settings, event: "PermissionRequest")["command"])
+        hooks["PermissionRequest"] = [["matcher": "", "hooks": [["type": "command", "command": command]]]]
+        settings["hooks"] = hooks
+        try writeSettings(settings)
+        #expect(ClaudeHookInstaller.needsUpgrade)
+
+        ClaudeHookInstaller.upgradeIfNeeded()
+        #expect(!ClaudeHookInstaller.needsUpgrade)
+        #expect(try ourHook(try readSettings(), event: "PermissionRequest")["timeout"] as? Int
+                == ClaudeHookInstaller.approvalTimeout + 15)
+    }
+
     @Test func neverInstallsWhenTheUserHasNotConnected() throws {
         try writeSettings(["model": "opus"])
         let before = try Data(contentsOf: settingsURL)
         ClaudeHookInstaller.upgradeIfNeeded()
         #expect(try Data(contentsOf: settingsURL) == before)
+        #expect(!scriptExists)
     }
-}
 }

@@ -6,7 +6,14 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ### Adicionado
 
-- Testes automatizados (`make test`, também no CI): leitura dos eventos do Claude Code e resumos de aprovação, instalação dos hooks no `settings.json`, contagem de tokens, fila de ilhas e o socket com o script de hook real.
+- Testes automatizados (`make test`, também no CI): leitura dos eventos do Claude Code e resumos de aprovação, instalação dos hooks no `settings.json`, contagem de tokens, fila de ilhas, o socket com o script de hook real e as respostas a aprovações e perguntas.
+
+### Corrigido
+
+- Claude Code: com o `settings.json` como link simbólico (dotfiles), o backup `settings.json.before-notchinho` era só outro link para o mesmo arquivo e mostrava as configurações já alteradas; agora é uma cópia do original.
+- Claude Code: perguntas (`AskUserQuestion`) com caracteres invisíveis ou de controle no texto ou nas opções são feitas no terminal, como já acontecia com as aprovações.
+- Claude Code: conectar com um `settings.json` em formato inesperado não deixa mais o script nem o backup para trás.
+- Rodando os testes, o app não inicia o notch nem os comandos de debug e não mostra um segundo ícone na barra de menus.
 
 ## [0.1.1] - 2026-12-13
 

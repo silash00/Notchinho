@@ -60,6 +60,15 @@ final class ClaudeLocalUsageScannerTests {
         #expect(usage.responsesToday == 1)
     }
 
+    /// A response is identified by message id and request id together.
+    @Test func sameMessageIDInAnotherRequestCountsAgain() async throws {
+        let now = Date()
+        try write(line(id: "m1", request: "r1", at: now, output: 100) + line(id: "m1", request: "r2", at: now, output: 50))
+        let usage = await scanner.scan(now: now)
+        #expect(usage.tokensToday == 150)
+        #expect(usage.responsesToday == 2)
+    }
+
     @Test func groupsTokensByDayForThirtyDays() async throws {
         let calendar = Calendar.current
         let now = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
@@ -87,6 +96,21 @@ final class ClaudeLocalUsageScannerTests {
         #expect(await scanner.scan(now: now).tokensToday == 1, "half a line isn't counted yet")
 
         try append(String(next[half...]))
+        #expect(await scanner.scan(now: now).tokensToday == 3)
+    }
+
+    /// Transcripts are append-only, so a refresh reads only the bytes after the last complete
+    /// line it parsed: a change earlier in the file (which never happens for real) isn't seen.
+    @Test func readsOnlyWhatWasAppended() async throws {
+        let now = Date()
+        try write(line(id: "m1", at: now, output: 1))
+        #expect(await scanner.scan(now: now).tokensToday == 1)
+
+        // Same length, different count, at the start of the file; then a new line.
+        let handle = try FileHandle(forWritingTo: folder.appendingPathComponent("session.jsonl"))
+        try handle.write(contentsOf: Data(line(id: "m1", at: now, output: 9).utf8))
+        try handle.close()
+        try append(line(id: "m2", at: now, output: 2))
         #expect(await scanner.scan(now: now).tokensToday == 3)
     }
 

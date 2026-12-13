@@ -164,19 +164,21 @@ struct AgentHookEvent: @unchecked Sendable {
     }
 
     /// The `AskUserQuestion` question, or nil when it doesn't fit buttons (several questions,
-    /// multiple choice, long options); Claude Code then asks in the terminal.
+    /// multiple choice, long options) or has characters that could hide or reorder text (as in
+    /// approvals: the buttons answer for the user); Claude Code then asks in the terminal.
     var question: Question? {
         guard toolName == "AskUserQuestion",
               let questions = (json["tool_input"] as? [String: Any])?["questions"] as? [[String: Any]],
               questions.count == 1, let first = questions.first,
               (first["multiSelect"] as? Bool) != true,
               let text = first["question"] as? String, !text.isEmpty, text.count <= Self.maxQuestionLength,
+              Self.displayable(text) != nil,
               let rawOptions = first["options"] as? [[String: Any]], (2...4).contains(rawOptions.count),
               let data = try? JSONSerialization.data(withJSONObject: questions) else { return nil }
         let options = rawOptions.compactMap { $0["label"] as? String }
         // Labels are the answer, so they must be unique.
         guard options.count == rawOptions.count, Set(options).count == options.count,
-              options.allSatisfy({ !$0.isEmpty && $0.count <= Self.maxOptionLength }),
+              options.allSatisfy({ !$0.isEmpty && $0.count <= Self.maxOptionLength && Self.displayable($0) != nil }),
               options.reduce(0, { $0 + $1.count }) <= Self.maxOptionsLength else { return nil }
         return Question(text: text, options: options, questionsJSON: data)
     }

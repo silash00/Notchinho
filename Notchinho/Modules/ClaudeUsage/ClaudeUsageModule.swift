@@ -12,7 +12,7 @@ final class ClaudeUsageModule: NotchModule {
     let symbol = "sparkle"
     var cardWidth: CardWidth { .full }
 
-    let settings = ClaudeUsageSettings()
+    let settings: ClaudeUsageSettings
     private(set) var plan: ClaudePlanUsage?
     private(set) var planError: ClaudePlanUsageError?
     private(set) var local = ClaudeLocalUsage()
@@ -30,10 +30,14 @@ final class ClaudeUsageModule: NotchModule {
     /// fail again, or show the Keychain prompt every few minutes. Cleared by a manual refresh
     /// or by toggling plan limits.
     @ObservationIgnored private var planPaused = false
-    @ObservationIgnored private var server: ClaudeHookServer?
+    @ObservationIgnored private var server: (any ClaudeHookReplying)?
     @ObservationIgnored private var expiryTasks: [ClaudeHookServer.ReplyChannel: Task<Void, Never>] = [:]
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
     @ObservationIgnored private let localScanner = ClaudeLocalUsageScanner()
+
+    init(settings: ClaudeUsageSettings = ClaudeUsageSettings()) {
+        self.settings = settings
+    }
 
     private static let planInterval: TimeInterval = 5 * 60
     /// Minimum time between plan fetches asked for by clicking the card.
@@ -639,7 +643,7 @@ final class ClaudeUsageModule: NotchModule {
 @MainActor
 @Observable
 final class ClaudeUsageSettings {
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
 
     var usePlanLimits: Bool { didSet { defaults.set(usePlanLimits, forKey: Key.plan) } }
     var alerts: Bool { didSet { defaults.set(alerts, forKey: Key.alerts) } }
@@ -665,7 +669,9 @@ final class ClaudeUsageSettings {
         static let sounds = "claude.sounds"
     }
 
-    init() {
+    /// Tests pass their own suite so they never change the user's settings.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         defaults.register(defaults: [
             Key.plan: true, Key.alerts: true, Key.approvals: true, Key.finished: true,
             Key.waiting: true, Key.activity: true, Key.minimumTurn: 20.0,
@@ -692,6 +698,18 @@ extension ClaudeUsageModule {
         self.local = local
         self.sessions = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
         hooksConnected = true
+    }
+
+    /// Tests: connects the module to a fake notch and hook server without `start(context:)`,
+    /// which would also poll the plan API, scan ~/.claude and listen on the real socket.
+    func attachForTesting(context: ModuleContext, server: any ClaudeHookReplying) {
+        self.context = context
+        self.server = server
+    }
+
+    /// Tests: an event as the hook server delivers it (from a process with no terminal app).
+    func receiveForTesting(_ event: AgentHookEvent, replyChannel: ClaudeHookServer.ReplyChannel? = nil) {
+        handle(event, replyChannel: replyChannel, ancestors: [])
     }
 }
 #endif

@@ -65,9 +65,11 @@ targets:
     scheme:
       testTargets:
         - NotchinhoTests
+      gatherCoverageData: true
 
   # Unit and integration tests (Swift Testing), hosted in the app. The app skips its normal
-  # startup when it runs tests (see AppDelegate), so the real socket and ~/.claude stay untouched.
+  # startup (and hides its menu-bar icon) when it runs tests (see AppDelegate), and tests use a
+  # temporary home, so the real socket and ~/.claude stay untouched.
   NotchinhoTests:
     type: bundle.unit-test
     platform: macOS

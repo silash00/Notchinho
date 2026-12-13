@@ -1,6 +1,13 @@
 import Foundation
 import os
 
+/// What `ClaudeUsageModule` needs from a running hook server; tests use a fake.
+protocol ClaudeHookReplying: AnyObject {
+    /// Answers a waiting hook. `nil` means "no decision": Claude Code shows its normal prompt.
+    func reply(to channel: ClaudeHookServer.ReplyChannel, with json: Data?)
+    func stop()
+}
+
 /// Unix-domain socket the Claude Code hook script connects to.
 ///
 /// Protocol: the script sends one line `EVENT <name> <base64 JSON from Claude Code>\n`.
@@ -10,7 +17,7 @@ import os
 ///
 /// Only processes running as the same user can connect (the socket is 0600 inside the
 /// user's Library), but the server still bounds what a client can make it do.
-final class ClaudeHookServer: @unchecked Sendable {
+final class ClaudeHookServer: ClaudeHookReplying, @unchecked Sendable {
     /// Identifies a hook waiting for a reply. Unique for the life of the process (across
     /// server restarts too), unlike file descriptors, so a late event or answer can never
     /// reach another hook.

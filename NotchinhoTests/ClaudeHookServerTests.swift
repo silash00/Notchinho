@@ -2,23 +2,22 @@ import Foundation
 import Testing
 @testable import Notchinho
 
-/// The socket server, alone and with the real hook script (`sh` + `nc`), on a temporary path.
-extension InstallerHomeSuites {
-@Suite("Hook server")
+/// The socket server, alone and with the real hook script (`sh` + `nc`), in a temporary home
+/// (see `TemporaryHome`). Every wait is bounded: a broken server fails the test, never hangs it.
+@Suite("Hook server", .temporaryHome, .timeLimit(.minutes(1)))
 final class ClaudeHookServerTests {
-    private let folder: URL
+    private struct SocketError: Error { let errno: Int32 }
+
     private let events = Locked<[ClaudeHookServer.Event]>([])
     private let closedChannels = Locked<[ClaudeHookServer.ReplyChannel]>([])
     private var server: ClaudeHookServer!
 
-    init() throws {
-        folder = try makeTemporaryFolder()
-    }
-
     deinit {
         server?.stop()
-        ClaudeHookInstaller.home = FileManager.default.homeDirectoryForCurrentUser
-        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private var socketPath: String {
+        get throws { try temporaryHome().appendingPathComponent("s.sock").path }
     }
 
     private func startServer(at path: String) throws {
@@ -29,25 +28,34 @@ final class ClaudeHookServerTests {
         try server.start()
     }
 
-    private func line(_ name: String, _ json: [String: Any]) -> String {
-        let payload = try! JSONSerialization.data(withJSONObject: json).base64EncodedString()
+    private func line(_ name: String, _ json: [String: Any]) throws -> String {
+        let payload = try JSONSerialization.data(withJSONObject: json).base64EncodedString()
         return "EVENT \(name) \(payload)\n"
     }
 
-    /// Connects like `nc -U`: sends the text, then half-closes.
-    private func send(_ text: String, to path: String) -> Int32 {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    private static func address(_ path: String) -> sockaddr_un {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutablePointer(to: &address.sun_path) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: 104) { _ = strlcpy($0, path, 104) }
         }
+        return address
+    }
+
+    /// Connects like `nc -U`: sends the text, then half-closes.
+    private func send(_ text: String, to path: String) throws -> Int32 {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = Self.address(path)
         let connected = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        precondition(connected == 0, "connect failed: \(errno)")
+        guard connected == 0 else {
+            let code = errno
+            close(fd)
+            throw SocketError(errno: code)
+        }
         // A test must fail, not hang, if the server never answers.
         var timeout = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -56,7 +64,7 @@ final class ClaudeHookServerTests {
         return fd
     }
 
-    /// Everything the server writes back until it closes.
+    /// Everything the server writes back until it closes (or 10 s pass).
     private func readAll(_ fd: Int32) -> String {
         var result = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
@@ -69,13 +77,18 @@ final class ClaudeHookServerTests {
         return String(decoding: result, as: UTF8.self)
     }
 
-    private var socketPath: String { folder.appendingPathComponent("s.sock").path }
+    /// The reply channel of the first event, once it arrives.
+    private func firstChannel() async throws -> ClaudeHookServer.ReplyChannel {
+        #expect(await waitUntil { !self.events.current.isEmpty })
+        return try #require(events.current.first?.replyChannel)
+    }
 
     // MARK: Protocol
 
     @Test func deliversEventsWithTheirPayloadAndSender() async throws {
-        try startServer(at: socketPath)
-        let fd = send(line("Stop", ["session_id": "s1"]), to: socketPath)
+        let path = try socketPath
+        try startServer(at: path)
+        let fd = try send(try line("Stop", ["session_id": "s1"]), to: path)
         #expect(readAll(fd).isEmpty, "non-waiting events are closed without a reply")
         #expect(await waitUntil { self.events.current.count == 1 })
 
@@ -86,159 +99,197 @@ final class ClaudeHookServerTests {
         #expect(event.ancestors.first == getpid(), "the sender is this test process")
     }
 
-    @Test func waitingEventsGetTheReply() async throws {
-        try startServer(at: socketPath)
-        for name in ClaudeHookServer.replyEvents {
-            events.withValue { $0.removeAll() }
-            let fd = send(line(name, ["session_id": "s1"]), to: socketPath)
-            #expect(await waitUntil { !self.events.current.isEmpty })
-            let channel = try #require(events.current.first?.replyChannel, "\(name) waits for a reply")
-            server.reply(to: channel, with: Data("{\"ok\":true}".utf8))
-            #expect(readAll(fd) == "{\"ok\":true}\n")
-        }
+    @Test(arguments: ClaudeHookServer.replyEvents.sorted())
+    func waitingEventsGetTheReply(_ name: String) async throws {
+        let path = try socketPath
+        try startServer(at: path)
+        let fd = try send(try line(name, ["session_id": "s1"]), to: path)
+        server.reply(to: try await firstChannel(), with: Data(#"{"ok":true}"#.utf8))
+        #expect(readAll(fd) == "{\"ok\":true}\n")
     }
 
     @Test func noDecisionClosesWithoutOutput() async throws {
-        try startServer(at: socketPath)
-        let fd = send(line("PermissionRequest", [:]), to: socketPath)
-        #expect(await waitUntil { !self.events.current.isEmpty })
-        server.reply(to: try #require(events.current.first?.replyChannel), with: nil)
+        let path = try socketPath
+        try startServer(at: path)
+        let fd = try send(try line("PermissionRequest", [:]), to: path)
+        server.reply(to: try await firstChannel(), with: nil)
         #expect(readAll(fd).isEmpty)
     }
 
     @Test func largeRepliesArriveWhole() async throws {
-        try startServer(at: socketPath)
-        let fd = send(line("AskUserQuestion", [:]), to: socketPath)
-        #expect(await waitUntil { !self.events.current.isEmpty })
+        let path = try socketPath
+        try startServer(at: path)
+        let fd = try send(try line("AskUserQuestion", [:]), to: path)
         let big = "{\"x\":\"" + String(repeating: "a", count: 300_000) + "\"}"
-        server.reply(to: try #require(events.current.first?.replyChannel), with: Data(big.utf8))
+        server.reply(to: try await firstChannel(), with: Data(big.utf8))
         #expect(readAll(fd) == big + "\n")
     }
 
     @Test func largePayloadsArriveWhole() async throws {
-        try startServer(at: socketPath)
+        let path = try socketPath
+        try startServer(at: path)
         let content = String(repeating: "x", count: 2_000_000)
-        _ = readAll(send(line("PostToolUse", ["tool_response": content]), to: socketPath))
+        _ = readAll(try send(try line("PostToolUse", ["tool_response": content]), to: path))
         #expect(await waitUntil { !self.events.current.isEmpty })
         let json = try JSONSerialization.jsonObject(with: try #require(events.current.first?.payload)) as? [String: Any]
         #expect((json?["tool_response"] as? String)?.count == content.count)
     }
 
     @Test func aHookThatGoesAwayIsReported() async throws {
-        try startServer(at: socketPath)
-        let fd = send(line("PermissionRequest", [:]), to: socketPath)
-        #expect(await waitUntil { !self.events.current.isEmpty })
-        let channel = try #require(events.current.first?.replyChannel)
+        let path = try socketPath
+        try startServer(at: path)
+        let fd = try send(try line("PermissionRequest", [:]), to: path)
+        let channel = try await firstChannel()
         close(fd) // Esc in Claude Code kills the hook
         #expect(await waitUntil(timeout: 8) { self.closedChannels.current == [channel] })
     }
 
     @Test func malformedLinesAreDropped() async throws {
-        try startServer(at: socketPath)
-        _ = readAll(send("HELLO there\n", to: socketPath))
-        _ = readAll(send("EVENT Stop not-base64!!\n", to: socketPath))
-        try? await Task.sleep(for: .milliseconds(300))
-        #expect(events.current.isEmpty)
+        let path = try socketPath
+        try startServer(at: path)
+        _ = readAll(try send("HELLO there\n", to: path))
+        _ = readAll(try send("EVENT Stop not-base64!!\n", to: path))
+        // The server handled (and closed) both before this one connected, on its one queue.
+        _ = readAll(try send(try line("Stop", ["session_id": "sentinel"]), to: path))
+        #expect(await waitUntil { !self.events.current.isEmpty })
+        let delivered = events.current.map { AgentHookEvent(name: $0.name, payload: $0.payload)?.sessionID }
+        #expect(delivered == ["sentinel"])
     }
 
     @Test func replyChannelsAreNeverReused() async throws {
-        try startServer(at: socketPath)
+        let path = try socketPath
+        try startServer(at: path)
         for sent in 1...2 {
-            let fd = send(line("PermissionRequest", [:]), to: socketPath)
+            let fd = try send(try line("PermissionRequest", [:]), to: path)
             #expect(await waitUntil { self.events.current.count == sent })
             server.reply(to: try #require(events.current.last?.replyChannel), with: nil)
             _ = readAll(fd)
         }
         server.stop()
-        try startServer(at: socketPath) // a restarted server continues the sequence
-        let fd = send(line("PermissionRequest", [:]), to: socketPath)
+        try startServer(at: path) // a restarted server continues the sequence
+        let fd = try send(try line("PermissionRequest", [:]), to: path)
         #expect(await waitUntil { self.events.current.count == 3 })
         let channels = events.current.compactMap(\.replyChannel)
         #expect(Set(channels).count == 3)
-        server.reply(to: channels[2], with: nil)
+        server.reply(to: try #require(channels.last), with: nil)
         _ = readAll(fd)
     }
 
     // MARK: Ownership of the socket
 
     @Test func aSecondInstanceDoesNotTakeOverTheSocket() throws {
-        try startServer(at: socketPath)
-        let second = ClaudeHookServer(path: socketPath, onEvent: { _ in }, onReplyChannelClosed: { _ in })
+        let path = try socketPath
+        try startServer(at: path)
+        let second = ClaudeHookServer(path: path, onEvent: { _ in }, onReplyChannelClosed: { _ in })
         #expect(throws: ClaudeHookServer.AlreadyRunning.self) { try second.start() }
-        #expect(FileManager.default.fileExists(atPath: socketPath))
+        #expect(FileManager.default.fileExists(atPath: path))
     }
 
-    @Test func stopRemovesOnlyItsOwnSocket() throws {
-        try startServer(at: socketPath)
+    @Test func stopRemovesItsSocket() throws {
+        let path = try socketPath
+        try startServer(at: path)
         server.stop()
-        #expect(!FileManager.default.fileExists(atPath: socketPath))
+        #expect(!FileManager.default.fileExists(atPath: path))
         server = nil
     }
 
+    /// If another process replaced the socket file, stop() leaves the new one alone.
+    @Test func stopLeavesASocketItDoesNotOwn() throws {
+        let path = try socketPath
+        try startServer(at: path)
+        unlink(path)
+        let other = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(other) }
+        var address = Self.address(path)
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(other, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(bound == 0)
+
+        server.stop()
+        #expect(FileManager.default.fileExists(atPath: path))
+    }
+
     @Test func socketIsPrivateToTheUser() throws {
-        try startServer(at: socketPath)
-        let mode = try FileManager.default.attributesOfItem(atPath: socketPath)[.posixPermissions] as? Int
+        let path = try socketPath
+        try startServer(at: path)
+        let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
         #expect(mode == 0o600)
     }
 
     // MARK: The real hook script
 
     /// Runs the installed script like Claude Code does: JSON on stdin, event name as argument.
-    private func runScript(_ event: String, stdin json: String) throws -> (output: String, status: Int32) {
+    /// If it is still running after `deadline`, `giveUp` runs (stopping the server, which
+    /// closes the connection `nc` waits on) and the test fails.
+    private static func runScript(_ event: String, stdin json: String, deadline: TimeInterval = 20,
+                                  giveUp: @Sendable () -> Void = {}) async throws -> (output: String, status: Int32) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [ClaudeHookInstaller.scriptURL.path, event]
-        process.environment = ["HOME": folder.path, "PATH": "/usr/bin:/bin"]
+        process.environment = ["HOME": ClaudeHookInstaller.home.path, "PATH": "/usr/bin:/bin"]
         let input = Pipe(), output = Pipe()
         process.standardInput = input
         process.standardOutput = output
         try process.run()
         input.fileHandleForWriting.write(Data(json.utf8))
         try input.fileHandleForWriting.close()
+        if !(await waitUntil(timeout: deadline) { !process.isRunning }) {
+            Issue.record("the hook script was still running after \(deadline) s")
+            giveUp()
+            process.terminate()
+            _ = await waitUntil { !process.isRunning }
+        }
+        // The output is a line at most, so it fits the pipe until we read it here.
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
         return (String(decoding: data, as: UTF8.self), process.terminationStatus)
     }
 
-    private func installScript() throws {
-        ClaudeHookInstaller.home = folder
+    /// Installs the script in the temporary home and starts the server on its socket.
+    private func installScriptAndServer() throws -> ClaudeHookServer {
         try ClaudeHookInstaller.install()
+        try startServer(at: ClaudeHookInstaller.socketPath)
+        return server
     }
 
     @Test func scriptRelaysTheDecisionToClaudeCode() async throws {
-        try installScript()
-        try startServer(at: ClaudeHookInstaller.socketPath)
-        let events = events, server = server!
-        let answerer = Task.detached {
-            _ = await waitUntil { !events.current.isEmpty }
-            if let channel = events.current.first?.replyChannel {
-                server.reply(to: channel, with: Data("{\"decision\":\"allow\"}".utf8))
-            }
-        }
-        let result = try runScript("PermissionRequest", stdin: "{\"session_id\":\"s1\",\"tool_name\":\"Bash\"}")
-        await answerer.value
-        #expect(result.output == "{\"decision\":\"allow\"}\n")
-        #expect(result.status == 0)
+        let server = try installScriptAndServer()
+        async let result = Self.runScript("PermissionRequest", stdin: #"{"session_id":"s1","tool_name":"Bash"}"#,
+                                          giveUp: { server.stop() })
+        server.reply(to: try await firstChannel(), with: Data(#"{"decision":"allow"}"#.utf8))
+        #expect(try await result.output == "{\"decision\":\"allow\"}\n")
+        #expect(try await result.status == 0)
         let payload = try #require(events.current.first?.payload)
         #expect(AgentHookEvent(name: "PermissionRequest", payload: payload)?.toolName == "Bash")
     }
 
+    /// The user can take their time: the script waits for the notch (up to the approval
+    /// timeout), not just a moment.
+    @Test func scriptWaitsForASlowAnswer() async throws {
+        let server = try installScriptAndServer()
+        async let result = Self.runScript("AskUserQuestion", stdin: #"{"session_id":"s1"}"#, giveUp: { server.stop() })
+        let channel = try await firstChannel()
+        try await Task.sleep(for: .seconds(2.5))
+        server.reply(to: channel, with: Data(#"{"answer":"late"}"#.utf8))
+        #expect(try await result.output == "{\"answer\":\"late\"}\n")
+    }
+
     @Test func scriptPrintsNothingForOtherEvents() async throws {
-        try installScript()
-        try startServer(at: ClaudeHookInstaller.socketPath)
-        let result = try runScript("Stop", stdin: "{\"session_id\":\"s1\"}")
+        let server = try installScriptAndServer()
+        let result = try await Self.runScript("Stop", stdin: #"{"session_id":"s1"}"#, giveUp: { server.stop() })
         #expect(result.output.isEmpty)
         #expect(result.status == 0)
         #expect(await waitUntil { self.events.current.first?.name == "Stop" })
     }
 
-    @Test func scriptIsHarmlessWhenTheAppIsNotRunning() throws {
-        try installScript()
+    @Test func scriptIsHarmlessWhenTheAppIsNotRunning() async throws {
+        try ClaudeHookInstaller.install()
         let started = Date()
-        let result = try runScript("PermissionRequest", stdin: "{}")
+        let result = try await Self.runScript("PermissionRequest", stdin: "{}")
         #expect(result.output.isEmpty)
         #expect(result.status == 0)
         #expect(Date().timeIntervalSince(started) < 2)
     }
-}
 }

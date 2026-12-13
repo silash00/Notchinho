@@ -51,10 +51,6 @@ actor ClaudeLocalUsageScanner {
     private var cache: [URL: CachedFile] = [:]
     /// Where transcripts live; tests pass a temporary folder.
     private let directory: URL
-
-    init(directory: URL = ClaudeLocalUsage.projectsDirectory) {
-        self.directory = directory
-    }
     private let decoder = JSONDecoder()
     private let formatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -63,6 +59,10 @@ actor ClaudeLocalUsageScanner {
     }()
 
     private static let chunkSize = 4 << 20
+
+    init(directory: URL = ClaudeLocalUsage.projectsDirectory) {
+        self.directory = directory
+    }
 
     /// Totals for today, the last 5 hours and each of the last 30 days.
     func scan(now: Date = Date()) -> ClaudeLocalUsage {

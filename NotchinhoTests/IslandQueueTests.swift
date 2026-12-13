@@ -7,7 +7,7 @@ struct IslandQueueTests {
     private let queue = IslandQueue()
 
     init() {
-        queue.defaultDuration = { 60 } // nothing expires during a test
+        queue.defaultDuration = { 60 } // nothing expires during a test unless it asks to
     }
 
     private func island(_ title: String, _ priority: Island.Priority = .normal,
@@ -20,38 +20,45 @@ struct IslandQueueTests {
         return island
     }
 
+    /// Titles in the order they show, dismissing each one.
+    private func drain() -> [String] {
+        var shown: [String] = []
+        while let current = queue.current {
+            shown.append(current.title)
+            queue.dismissCurrent()
+        }
+        return shown
+    }
+
     @Test func showsOneAtATimeInOrder() {
         queue.enqueue(island("A"))
         queue.enqueue(island("B"))
-        #expect(queue.current?.title == "A")
-        queue.dismissCurrent()
-        #expect(queue.current?.title == "B")
-        queue.dismissCurrent()
-        #expect(queue.current == nil)
+        queue.enqueue(island("C"))
+        #expect(drain() == ["A", "B", "C"])
     }
 
     @Test func higherPriorityDisplacesTheCurrentIsland() {
         queue.enqueue(island("Track"))
         queue.enqueue(island("Approval", .high, duration: .infinity))
-        #expect(queue.current?.title == "Approval")
-        queue.dismissCurrent()
-        #expect(queue.current?.title == "Track", "the displaced island comes back")
+        #expect(drain() == ["Approval", "Track"], "the displaced island comes back")
     }
 
     @Test func samePriorityWaits() {
         queue.enqueue(island("First approval", .high, duration: .infinity))
         queue.enqueue(island("Second approval", .high, duration: .infinity))
-        #expect(queue.current?.title == "First approval")
+        #expect(drain() == ["First approval", "Second approval"])
     }
 
     @Test func higherPriorityWaitsInLineBeforeLowerOnes() {
         queue.enqueue(island("Showing"))
         queue.canPresent = { false }
         queue.enqueue(island("Low", .low))
-        queue.enqueue(island("High", .high))
+        queue.enqueue(island("High 1", .high))
+        queue.enqueue(island("Normal", .normal))
+        queue.enqueue(island("High 2", .high))
         queue.canPresent = { true }
         queue.dismissCurrent()
-        #expect(queue.current?.title == "High")
+        #expect(drain() == ["High 1", "High 2", "Normal", "Low"])
     }
 
     @Test func holdsIslandsWhileItCannotPresent() {
@@ -63,17 +70,21 @@ struct IslandQueueTests {
         #expect(queue.current?.title == "Held")
     }
 
-    @Test func sameReplaceKeyReplacesInsteadOfQueueing() {
+    @Test func sameReplaceKeyReplacesTheShowingIsland() {
         queue.enqueue(island("Song 1", key: "media.track"))
         queue.enqueue(island("Other"))
         queue.enqueue(island("Song 2", key: "media.track"))
         #expect(queue.current?.title == "Song 2")
         queue.enqueue(island("Song 3", key: "media.track"))
-        #expect(queue.current?.title == "Song 3")
-        queue.dismissCurrent()
-        #expect(queue.current?.title == "Other")
-        queue.dismissCurrent()
-        #expect(queue.current == nil, "older songs were dropped, not replayed")
+        #expect(drain() == ["Song 3", "Other"], "older songs were dropped, not replayed")
+    }
+
+    @Test func sameReplaceKeyReplacesAWaitingIsland() {
+        queue.enqueue(island("Showing"))
+        queue.enqueue(island("Song 1", key: "media.track"))
+        queue.enqueue(island("Other"))
+        queue.enqueue(island("Song 2", key: "media.track"))
+        #expect(drain() == ["Showing", "Other", "Song 2"])
     }
 
     @Test func dismissRemovesQueuedIslandsToo() {
@@ -81,8 +92,7 @@ struct IslandQueueTests {
         let queued = island("B")
         queue.enqueue(queued)
         queue.dismiss(id: queued.id)
-        queue.dismissCurrent()
-        #expect(queue.current == nil)
+        #expect(drain() == ["A"])
     }
 
     @Test func dismissAllRemovesEverythingAModulePosted() {
@@ -90,9 +100,7 @@ struct IslandQueueTests {
         queue.enqueue(island("Theirs", owner: "media"))
         queue.enqueue(island("Mine 2", owner: "claude-usage"))
         queue.dismissAll(owner: "claude-usage")
-        #expect(queue.current?.title == "Theirs")
-        queue.dismissCurrent()
-        #expect(queue.current == nil)
+        #expect(drain() == ["Theirs"])
     }
 
     @Test func reportsChanges() {
@@ -106,17 +114,16 @@ struct IslandQueueTests {
     @Test func expiresAfterItsDuration() async {
         queue.enqueue(island("Short", duration: 0.1))
         #expect(queue.current != nil)
-        try? await Task.sleep(for: .seconds(1.2)) // the minimum on-screen time is 0.8 s
-        #expect(queue.current == nil)
+        // The minimum on-screen time is 0.8 s; the timeout only bounds a broken queue.
+        #expect(await waitUntil(timeout: 5) { queue.current == nil })
     }
 
     @Test func waitsWhileThePointerIsOnTheNotch() async {
         queue.isPaused = true
         queue.enqueue(island("Under the pointer", duration: 0.1))
-        try? await Task.sleep(for: .seconds(1.2))
-        #expect(queue.current != nil)
+        // Well past the minimum on-screen time, it must still be there.
+        #expect(!(await waitUntil(timeout: 1.5) { queue.current == nil }))
         queue.isPaused = false
-        try? await Task.sleep(for: .seconds(1.2))
-        #expect(queue.current == nil)
+        #expect(await waitUntil(timeout: 5) { queue.current == nil })
     }
 }
