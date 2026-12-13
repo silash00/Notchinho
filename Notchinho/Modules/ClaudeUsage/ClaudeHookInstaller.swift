@@ -12,14 +12,16 @@ enum ClaudeHookInstaller {
     /// question can be answered from the notch (the generic `PreToolUse` hook doesn't wait).
     static let questionEvent = "AskUserQuestion"
 
+    /// Home folder every path below is built from. Only tests change it (to a temporary folder).
+    nonisolated(unsafe) static var home = FileManager.default.homeDirectoryForCurrentUser
+
     static var supportDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Notchinho", isDirectory: true)
+        home.appendingPathComponent("Library/Application Support/Notchinho", isDirectory: true)
     }
     static var scriptURL: URL { supportDirectory.appendingPathComponent("claude-hook.sh") }
     static var socketPath: String { supportDirectory.appendingPathComponent("claude.sock").path }
     static var settingsURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
+        home.appendingPathComponent(".claude/settings.json")
     }
 
     /// How long a pending approval waits in the notch before Claude Code falls back
@@ -84,7 +86,7 @@ enum ClaudeHookInstaller {
 
     /// True when hooks are installed by an older Notchinho: the script, or our hook groups
     /// for any event, differ from what this version installs.
-    private static var needsUpgrade: Bool {
+    static var needsUpgrade: Bool {
         guard isInstalled, let hooks = (try? readSettings())?["hooks"] as? [String: Any] else { return false }
         let installedScript = try? String(contentsOf: scriptURL, encoding: .utf8)
         guard installedScript == script else { return true }

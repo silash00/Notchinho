@@ -49,6 +49,12 @@ actor ClaudeLocalUsageScanner {
     }
 
     private var cache: [URL: CachedFile] = [:]
+    /// Where transcripts live; tests pass a temporary folder.
+    private let directory: URL
+
+    init(directory: URL = ClaudeLocalUsage.projectsDirectory) {
+        self.directory = directory
+    }
     private let decoder = JSONDecoder()
     private let formatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -71,7 +77,7 @@ actor ClaudeLocalUsageScanner {
 
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .fileSizeKey]
         guard let enumerator = FileManager.default.enumerator(
-            at: ClaudeLocalUsage.projectsDirectory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+            at: directory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
         ) else { return ClaudeLocalUsage() }
 
         var seenFiles = Set<URL>()

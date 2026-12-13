@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build (Debug + Release)
+    name: Build and test
     runs-on: macos-26
     timeout-minutes: 30
     env:
@@ -68,6 +68,14 @@ jobs:
           xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Debug \
             -derivedDataPath build.noindex -destination 'platform=macOS' \
             SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build
+
+      # Hosted in the Debug app, which skips its normal startup under tests (no socket, no
+      # ~/.claude). The hook-script tests use /bin/sh and /usr/bin/nc like Claude Code does.
+      - name: Test
+        run: |
+          xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Debug \
+            -derivedDataPath build.noindex -destination 'platform=macOS' \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
 
       # A generic destination builds every architecture (Apple Silicon + Intel); a concrete
       # "My Mac" destination would build only the runner's.

@@ -4,6 +4,10 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
+### Adicionado
+
+- Testes automatizados (`make test`, também no CI): leitura dos eventos do Claude Code e resumos de aprovação, instalação dos hooks no `settings.json`, contagem de tokens, fila de ilhas e o socket com o script de hook real.
+
 ## [0.1.1] - 2026-12-13
 
 ### Adicionado

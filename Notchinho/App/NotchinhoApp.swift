@@ -39,12 +39,19 @@ private struct MenuContent: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminationSignal: DispatchSourceSignal?
 
+    static var isRunningTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
         if SnapshotRenderer.runIfRequested() { return }
         if DemoRenderer.runIfRequested() { return }
         DebugCommands.install()
         #endif
+        // Unit tests run inside the app: no notch, modules or hook server (it would take
+        // the real socket and touch ~/.claude).
+        if Self.isRunningTests { return }
         handleTerminationSignal()
         NotchManager.shared.start()
     }

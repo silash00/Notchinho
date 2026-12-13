@@ -19,6 +19,7 @@ keep it that way.
 brew install xcodegen cmake   # once
 make run        # build Debug and open it
 make build      # Debug build only — must finish with zero errors and zero warnings
+make test       # unit + integration tests (Swift Testing, NotchinhoTests/), also run by CI
 make project    # (re)generate Notchinho.xcodeproj from project.yml (+ build the media adapter)
 make vendor     # rebuild the media adapter (e.g. after changing the deployment target)
 make install    # Release build copied to /Applications
@@ -29,7 +30,11 @@ make clean      # delete build output and the generated Xcode project
 Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed; see
 "Publicando uma versão" in CONTRIBUTING.md.
 
-There is no test target yet; verification is `make build` plus running the app (below).
+Tests live in `NotchinhoTests/` (Swift Testing, hosted in the app, which skips its normal startup
+under tests). They cover hook-event parsing and approval summaries, the settings.json installer
+(on a temporary home), the transcript scanner, the island queue, and the socket server with the
+real hook script. Add a test with every change to those areas; UI and hardware (Bluetooth,
+EventKit, media) are still verified by running the app (below).
 
 ## Layout
 
@@ -107,7 +112,7 @@ requires an explicit migration and a CHANGELOG entry:
 
 ## Verifying a change
 
-1. `make build` — zero errors and warnings.
+1. `make build` — zero errors and warnings; `make test` — all tests pass.
 2. `make run`, hover the notch, check the card and Settings → Modules.
 3. Logs: `log stream --style compact --predicate 'subsystem == "com.silash00.Notchinho"'`
    (use `/usr/bin/log` in zsh).

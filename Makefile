@@ -10,7 +10,7 @@ ADAPTER := Vendor/MediaRemoteAdapter/VERSION
 XCODEBUILD := xcodebuild -project Notchinho.xcodeproj -scheme Notchinho \
 	-destination "platform=macOS,arch=$(shell uname -m)" -derivedDataPath build.noindex -allowProvisioningUpdates -quiet
 
-.PHONY: project build run install clean vendor demo
+.PHONY: project build test run install clean vendor demo
 
 # Builds the Now Playing adapter (needs cmake). Rebuilt when the script changes (new tag,
 # commit or flags); after changing the deployment target in project.yml, run `make vendor`.
@@ -25,6 +25,10 @@ project: $(ADAPTER)
 
 build: project
 	$(XCODEBUILD) -configuration Debug build
+
+# Unit and integration tests (Swift Testing). Never touches the real socket or ~/.claude.
+test: project
+	$(XCODEBUILD) -configuration Debug test
 
 run: build
 	-pkill -x Notchinho
