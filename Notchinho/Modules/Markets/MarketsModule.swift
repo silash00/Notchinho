@@ -35,6 +35,8 @@ final class MarketsModule: NotchModule {
     private(set) var failed = false
 
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var manualRefresh: Task<Void, Never>?
+    @ObservationIgnored private var isRefreshing = false
     private static let interval: TimeInterval = 5 * 60
     private static let endpoint = URL(string: "https://economia.awesomeapi.com.br/json/last/"
         + pairs.map { "\($0.id.prefix(3))-\($0.id.suffix(3))" }.joined(separator: ","))!
@@ -51,26 +53,30 @@ final class MarketsModule: NotchModule {
     func stop() {
         refreshTask?.cancel()
         refreshTask = nil
+        manualRefresh?.cancel()
+        manualRefresh = nil
     }
 
     func makeCard() -> AnyView? { AnyView(MarketsCard(module: self)) }
 
+    /// Card click. Ignored while a request is already in flight (same data anyway).
     func refreshNow() {
-        Task { await refresh() }
+        guard refreshTask != nil, !isRefreshing else { return }
+        manualRefresh = Task { await refresh() }
+    }
+
+    private struct Raw: Decodable, Sendable {
+        let bid: String
+        let pctChange: String
     }
 
     private func refresh() async {
-        struct Raw: Decodable {
-            let bid: String
-            let pctChange: String
-        }
-        var request = URLRequest(url: Self.endpoint)
-        request.timeoutInterval = 15
-        request.setValue("Notchinho (macOS)", forHTTPHeaderField: "User-Agent")
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let raw = try JSONDecoder().decode([String: Raw].self, from: data)
+            let raw = try await JSONFetch.get([String: Raw].self, from: Self.endpoint)
+            guard !Task.isCancelled else { return }
             var updated: [String: Quote] = [:]
             for (key, value) in raw {
                 guard let bid = Double(value.bid), let change = Double(value.pctChange) else { continue }
@@ -80,6 +86,7 @@ final class MarketsModule: NotchModule {
             lastUpdated = Date()
             failed = false
         } catch {
+            guard !Task.isCancelled else { return }
             failed = true // keep showing the last values
             notchLog.notice("markets refresh failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -119,6 +126,7 @@ private struct QuoteView: View {
     let pair: MarketsModule.Pair
     let quote: MarketsModule.Quote?
 
+    /// Brazilian quotes, so Brazilian number format ("R$ 5,56", "US$ 92.180") for every pair.
     private static let locale = Locale(identifier: "pt_BR")
 
     var body: some View {

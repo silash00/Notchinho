@@ -70,11 +70,15 @@ final class BatteryModule: NotchModule {
         guard let old, let context else { return }
 
         if new.isPluggedIn != old.isPluggedIn, settings.notifyCharger {
-            context.showIsland(new.isPluggedIn
-                ? Island(symbol: "bolt.fill", tint: .green, title: "Charging",
-                         subtitle: ["\(new.percent)%", new.timeText].compactMap { $0 }.joined(separator: " · "))
-                : Island(symbol: new.symbol, tint: .white, title: "On battery",
-                         subtitle: ["\(new.percent)%", new.timeText].compactMap { $0 }.joined(separator: " · ")))
+            let subtitle = ["\(new.percent)%", new.timeText].compactMap { $0 }.joined(separator: " · ")
+            if !new.isPluggedIn {
+                context.showIsland(Island(symbol: new.symbol, tint: .white, title: "On battery", subtitle: subtitle))
+            } else if new.isCharging {
+                context.showIsland(Island(symbol: "bolt.fill", tint: .green, title: "Charging", subtitle: subtitle))
+            } else {
+                // On power but not charging: full, held by Optimized Charging, or a weak charger.
+                context.showIsland(Island(symbol: "powerplug.fill", tint: .green, title: "Plugged in", subtitle: subtitle))
+            }
         }
 
         if new.isPluggedIn {

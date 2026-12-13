@@ -11,16 +11,23 @@ final class AppsModule: NotchModule {
     let name = "Apps"
     let symbol = "square.grid.2x2.fill"
 
-    struct App: Identifiable, Equatable {
+    struct App: Identifiable {
         let id: String // bundle identifier
         let name: String
         let url: URL
+        let icon: NSImage
     }
 
     /// Favourite bundle identifiers, in display order.
     private(set) var bundleIDs: [String] {
-        didSet { UserDefaults.standard.set(bundleIDs, forKey: Self.storageKey) }
+        didSet {
+            UserDefaults.standard.set(bundleIDs, forKey: Self.storageKey)
+            apps = Self.resolve(bundleIDs)
+        }
     }
+    /// Favourites that are still installed, resolved once per change (LaunchServices
+    /// lookups and icons are too slow to redo on every render).
+    private(set) var apps: [App] = []
     private(set) var running = Set<String>()
 
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -30,19 +37,21 @@ final class AppsModule: NotchModule {
     /// Starts empty: you pick the apps (+ in the header, or Settings → Modules → Apps).
     init() {
         bundleIDs = UserDefaults.standard.stringArray(forKey: Self.storageKey) ?? []
+        apps = Self.resolve(bundleIDs)
     }
 
-    /// Favourites that are still installed.
-    var apps: [App] {
+    private static func resolve(_ bundleIDs: [String]) -> [App] {
         bundleIDs.compactMap { id in
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
-            let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
-            return App(id: id, name: name, url: url)
+            var name = FileManager.default.displayName(atPath: url.path)
+            if name.hasSuffix(".app") { name.removeLast(4) } // shown when Finder shows extensions
+            return App(id: id, name: name, url: url, icon: NSWorkspace.shared.icon(forFile: url.path))
         }
     }
 
     func start(context: ModuleContext) {
         self.context = context
+        apps = Self.resolve(bundleIDs) // pick up apps installed or removed since launch
         refreshRunning()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -63,14 +72,11 @@ final class AppsModule: NotchModule {
 
     // MARK: - Actions
 
-    /// Brings the app to the front if it's running, otherwise launches it; then closes the notch.
+    /// Launches the app or brings it to the front, then closes the notch. Like a Dock click,
+    /// `openApplication` also asks a running app with no windows to open one.
     func open(_ app: App) {
-        if let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: app.id).first {
-            runningApp.unhide()
-            runningApp.activate()
-        } else {
-            NSWorkspace.shared.openApplication(at: app.url, configuration: NSWorkspace.OpenConfiguration())
-        }
+        NSRunningApplication.runningApplications(withBundleIdentifier: app.id).first?.unhide()
+        NSWorkspace.shared.openApplication(at: app.url, configuration: NSWorkspace.OpenConfiguration())
         context?.closePanel()
     }
 
@@ -142,7 +148,7 @@ private struct AppButton: View {
 
     var body: some View {
         Button(action: onOpen) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: app.url.path))
+            Image(nsImage: app.icon)
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 22, height: 22)
@@ -170,19 +176,20 @@ private struct AppsSettingsView: View {
     let module: AppsModule
 
     var body: some View {
-        ForEach(module.apps) { app in
+        let apps = module.apps
+        ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
             HStack(spacing: 8) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: app.url.path))
+                Image(nsImage: app.icon)
                     .resizable()
                     .frame(width: 20, height: 20)
                 Text(app.name)
                 Spacer()
                 Button { module.move(app.id, by: -1) } label: { Image(systemName: "chevron.up") }
                     .buttonStyle(.borderless)
-                    .disabled(module.apps.first == app)
+                    .disabled(index == 0)
                 Button { module.move(app.id, by: 1) } label: { Image(systemName: "chevron.down") }
                     .buttonStyle(.borderless)
-                    .disabled(module.apps.last == app)
+                    .disabled(index == apps.count - 1)
                 Button(role: .destructive) { module.remove(app.id) } label: { Image(systemName: "minus.circle") }
                     .buttonStyle(.borderless)
             }

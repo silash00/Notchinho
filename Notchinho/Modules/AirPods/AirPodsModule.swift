@@ -38,18 +38,22 @@ final class AirPodsModule: NotchModule {
 
     @ObservationIgnored private var context: ModuleContext?
     @ObservationIgnored private let observer = BluetoothConnectionObserver()
-    @ObservationIgnored private let scanner = AirPodsBLEScanner()
-    @ObservationIgnored private var tickTask: Task<Void, Never>?
+    @ObservationIgnored private var scanner: AirPodsBLEScanner?
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var nearbyExpiry: Task<Void, Never>?
     @ObservationIgnored private var lowAnnounced = Set<String>()
     @ObservationIgnored private var lastNearbyIsland = Date.distantPast
     @ObservationIgnored private var lastAdvertisementLog = Date.distantPast
     @ObservationIgnored private var lastConnectIsland: [String: Date] = [:]
+    /// Connected when the module started: IOBluetooth may report these as new connections
+    /// right after registering, which shouldn't pop an island.
+    @ObservationIgnored private var connectedAtStart = Set<String>()
 
     /// Strong signal only: the case must be right next to the Mac.
     private static let nearbyRSSI = -60
     private static let nearbyTimeout: TimeInterval = 12
-
-    var isAvailable: Bool { true }
+    /// IOBluetooth has no battery notifications, so poll, but only while connected.
+    private static let batteryPoll: Duration = .seconds(60)
 
     /// What the card shows: a connected pair, or one whose case was just opened nearby.
     var current: Headphones? {
@@ -70,25 +74,26 @@ final class AirPodsModule: NotchModule {
     func start(context: ModuleContext) {
         self.context = context
         observer.onConnect = { [weak self] address in self?.connected(address: address) }
-        observer.onDisconnect = { [weak self] _ in self?.reload() }
-        observer.start()
-        reload()
-
-        if settings.detectCaseOpening { startScanner() }
-        tickTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
-                self?.reload()
-                self?.checkLowBattery()
-            }
+        observer.onDisconnect = { [weak self] address in
+            self?.connectedAtStart.remove(address)
+            self?.reload()
         }
+        reload()
+        connectedAtStart = Set(headphones.filter(\.isConnected).map(\.id))
+        observer.start()
+        connectedAtStart.forEach(observer.watchDisconnect)
+        connectionStateChanged()
     }
 
     func stop() {
         observer.stop()
-        scanner.stop()
-        tickTask?.cancel()
-        tickTask = nil
+        scanner?.invalidate()
+        scanner = nil
+        pollTask?.cancel()
+        pollTask = nil
+        nearbyExpiry?.cancel()
+        nearbyExpiry = nil
+        nearby = nil
         context = nil
     }
 
@@ -100,12 +105,8 @@ final class AirPodsModule: NotchModule {
     func makeSettings() -> AnyView? { AnyView(AirPodsSettingsView(module: self)) }
 
     func settingsChanged() {
-        if settings.detectCaseOpening {
-            startScanner()
-        } else {
-            scanner.stop()
-            nearby = nil
-        }
+        if !settings.detectCaseOpening { nearby = nil }
+        connectionStateChanged()
     }
 
     func connect(_ headphones: Headphones) {
@@ -120,17 +121,50 @@ final class AirPodsModule: NotchModule {
 
     private func reload() {
         let paired = (IOBluetoothDevice.pairedDevices() ?? []).compactMap { $0 as? IOBluetoothDevice }
-        headphones = paired.compactMap(Self.snapshot).sorted { $0.isConnected && !$1.isConnected }
+        let updated = paired.compactMap(Self.snapshot).sorted { $0.isConnected && !$1.isConnected }
+        if updated != headphones { headphones = updated }
+        connectionStateChanged()
+    }
+
+    /// Polls battery while something is connected; listens for an opened case otherwise
+    /// (connected AirPods don't advertise it, and scanning costs energy).
+    private func connectionStateChanged() {
+        guard context != nil else { return }
+        let anyConnected = headphones.contains(where: \.isConnected)
+
+        if anyConnected, pollTask == nil {
+            pollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: Self.batteryPoll)
+                    guard let self, !Task.isCancelled else { return }
+                    self.reload()
+                    self.checkLowBattery()
+                }
+            }
+        } else if !anyConnected {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+
+        let scan = settings.detectCaseOpening && !anyConnected
+        if scan, scanner == nil {
+            scanner = AirPodsBLEScanner(minimumRSSI: Self.nearbyRSSI,
+                                        onAdvertisement: { [weak self] in self?.handle($0) },
+                                        onProblem: { [weak self] in self?.scanProblem = $0 })
+        }
+        scanner?.setScanning(scan)
     }
 
     private func connected(address: String) {
         guard let device = IOBluetoothDevice(addressString: address), Self.snapshot(device) != nil else { return }
         nearby = nil
+        let wasConnectedAtStart = connectedAtStart.remove(address) != nil
         // Battery levels arrive a moment after the link comes up.
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard let self else { return }
             self.reload()
+            guard !wasConnectedAtStart else { return }
             // AirPods open several Bluetooth channels, so one connection can notify twice.
             if let last = self.lastConnectIsland[address], Date().timeIntervalSince(last) < 30 { return }
             guard self.settings.connectIsland,
@@ -179,23 +213,24 @@ final class AirPodsModule: NotchModule {
 
     // MARK: - Case opened nearby (BLE proximity advertisements)
 
-    private func startScanner() {
-        scanner.onAdvertisement = { [weak self] advertisement in self?.handle(advertisement) }
-        scanner.onUnavailable = { [weak self] problem in self?.scanProblem = problem }
-        scanner.start()
-    }
-
+    /// Only close-range readings arrive here (the scanner filters and throttles them).
     private func handle(_ advertisement: AirPodsAdvertisement) {
+        guard context != nil, !headphones.contains(where: \.isConnected),
+              let device = headphones.first(where: { advertisement.matches(productID: $0.productID) }) else { return }
         if Date().timeIntervalSince(lastAdvertisementLog) > 5 {
             lastAdvertisementLog = Date()
-            notchLog.notice("airpods adv model=\(String(format: "0x%04X", advertisement.model), privacy: .public) rssi=\(advertisement.rssi, privacy: .public) L=\(advertisement.left ?? -1, privacy: .public) R=\(advertisement.right ?? -1, privacy: .public) case=\(advertisement.caseBattery ?? -1, privacy: .public)")
+            notchLog.debug("airpods nearby model=\(String(format: "0x%04X", advertisement.model), privacy: .public) rssi=\(advertisement.rssi, privacy: .public)")
         }
-        guard advertisement.rssi >= Self.nearbyRSSI, advertisement.rssi < 0,
-              !headphones.contains(where: \.isConnected),
-              let device = headphones.first(where: { advertisement.matches(productID: $0.productID) }) else { return }
         scanProblem = nil
         let wasAway = nearby.map { Date().timeIntervalSince($0.seen) > 30 } ?? true
         nearby = (advertisement, device, Date())
+        // `current` depends on the time: clear it when the case goes quiet, so the card goes too.
+        nearbyExpiry?.cancel()
+        nearbyExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.nearbyTimeout))
+            guard !Task.isCancelled else { return }
+            self?.nearby = nil
+        }
 
         guard wasAway, settings.caseIsland, Date().timeIntervalSince(lastNearbyIsland) > 30 else { return }
         lastNearbyIsland = Date()
@@ -239,6 +274,9 @@ final class BluetoothConnectionObserver: NSObject {
     var onConnect: ((String) -> Void)?
     var onDisconnect: ((String) -> Void)?
     private var connectNotification: IOBluetoothUserNotification?
+    /// One disconnect registration per connected device, so `stop()` can remove them all
+    /// (and the several channels of one connection don't register several).
+    private var disconnectNotifications: [String: IOBluetoothUserNotification] = [:]
 
     func start() {
         connectNotification = IOBluetoothDevice.register(forConnectNotifications: self,
@@ -248,24 +286,45 @@ final class BluetoothConnectionObserver: NSObject {
     func stop() {
         connectNotification?.unregister()
         connectNotification = nil
+        disconnectNotifications.values.forEach { $0.unregister() }
+        disconnectNotifications.removeAll()
     }
 
-    // IOBluetooth calls these on its own background queue (not the main thread), so they're
-    // nonisolated and only pass the device address on to the main actor.
+    // IOBluetooth may call these off the main thread, so they're nonisolated and only pass
+    // the device address on to the main actor.
     @objc nonisolated private func connected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        device.register(forDisconnectNotification: self, selector: #selector(disconnected(_:device:)))
         guard let address = device.addressString else { return }
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { self.onConnect?(address) }
+            MainActor.assumeIsolated { self.didConnect(address) }
         }
     }
 
     @objc nonisolated private func disconnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        notification.unregister()
         guard let address = device.addressString else { return }
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { self.onDisconnect?(address) }
+            MainActor.assumeIsolated { self.didDisconnect(address) }
         }
+    }
+
+    /// Reports when this (already connected) device disconnects.
+    func watchDisconnect(_ address: String) {
+        guard disconnectNotifications[address] == nil,
+              let token = IOBluetoothDevice(addressString: address)?
+                  .register(forDisconnectNotification: self, selector: #selector(disconnected(_:device:))) else { return }
+        disconnectNotifications[address] = token
+    }
+
+    private func didConnect(_ address: String) {
+        // Still observing (not stopped while the notice was on its way)?
+        guard connectNotification != nil else { return }
+        watchDisconnect(address)
+        onConnect?(address)
+    }
+
+    private func didDisconnect(_ address: String) {
+        guard let token = disconnectNotifications.removeValue(forKey: address) else { return }
+        token.unregister()
+        onDisconnect?(address)
     }
 }
 

@@ -26,11 +26,20 @@ final class WeatherModule: NSObject, NotchModule, CLLocationManagerDelegate {
     private(set) var problem: String?
 
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var manualRefresh: Task<Void, Never>?
+    /// Bumped by every refresh (and by `stop()`): a refresh only applies its result if no
+    /// newer one started meanwhile, so a slow reply for the old city can't win.
+    @ObservationIgnored private var generation = 0
+    /// The place the shown `weather` belongs to ("location" or "city:<query>").
+    @ObservationIgnored private var weatherPlace: String?
     @ObservationIgnored private var locationManager: CLLocationManager?
     @ObservationIgnored private var locationContinuation: CheckedContinuation<CLLocation?, Never>?
+    @ObservationIgnored private var locationRequest = 0
     @ObservationIgnored private var cachedCity: (query: String, latitude: Double, longitude: Double, name: String)?
 
     private static let interval: TimeInterval = 30 * 60
+    /// A location fix normally takes a second or two; don't wait forever for one.
+    private static let locationTimeout: Duration = .seconds(20)
 
     func start(context: ModuleContext) {
         refreshTask = Task { [weak self] in
@@ -44,23 +53,65 @@ final class WeatherModule: NSObject, NotchModule, CLLocationManagerDelegate {
     func stop() {
         refreshTask?.cancel()
         refreshTask = nil
+        manualRefresh?.cancel()
+        manualRefresh = nil
+        generation &+= 1
         locationManager?.delegate = nil
         locationManager = nil
-        locationContinuation?.resume(returning: nil)
-        locationContinuation = nil
+        finishLocation(nil)
     }
 
     func makeCard() -> AnyView? { AnyView(WeatherCard(module: self)) }
     func makeSettings() -> AnyView? { AnyView(WeatherSettingsView(module: self)) }
 
+    /// Card click or a settings change: starts over, superseding a refresh in flight.
     func refreshNow() {
-        Task { await refresh() }
+        guard refreshTask != nil else { return }
+        manualRefresh?.cancel()
+        manualRefresh = Task { await refresh() }
     }
 
     // MARK: - Refresh
 
+    private struct Forecast: Decodable, Sendable {
+        struct Current: Decodable, Sendable {
+            let temperature_2m: Double
+            let apparent_temperature: Double
+            let weather_code: Int
+            let is_day: Int
+        }
+        struct Daily: Decodable, Sendable {
+            let temperature_2m_max: [Double?]
+            let temperature_2m_min: [Double?]
+            let precipitation_probability_max: [Int?]?
+        }
+        let current: Current
+        let daily: Daily?
+    }
+
+    private struct Search: Decodable, Sendable {
+        struct Result: Decodable, Sendable {
+            let name: String
+            let latitude: Double
+            let longitude: Double
+        }
+        let results: [Result]?
+    }
+
     private func refresh() async {
-        guard let place = await resolvePlace() else { return }
+        generation &+= 1
+        let mine = generation
+        let key = settings.useLocation
+            ? "location" : "city:" + settings.city.trimmingCharacters(in: .whitespaces).lowercased()
+        // Another place: don't keep showing the previous one's weather while loading or
+        // if this one fails (the card shows `problem` instead).
+        if key != weatherPlace {
+            weather = nil
+            weatherPlace = nil
+            problem = nil
+        }
+
+        guard let place = await resolvePlace(), mine == generation else { return }
         let unit = Locale.current.measurementSystem == .us ? "fahrenheit" : "celsius"
         var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
         components.queryItems = [
@@ -72,24 +123,9 @@ final class WeatherModule: NSObject, NotchModule, CLLocationManagerDelegate {
             URLQueryItem(name: "timezone", value: "auto"),
             URLQueryItem(name: "temperature_unit", value: unit),
         ]
-        struct Response: Decodable {
-            struct Current: Decodable {
-                let temperature_2m: Double
-                let apparent_temperature: Double
-                let weather_code: Int
-                let is_day: Int
-            }
-            struct Daily: Decodable {
-                let temperature_2m_max: [Double?]
-                let temperature_2m_min: [Double?]
-                let precipitation_probability_max: [Int?]?
-            }
-            let current: Current
-            let daily: Daily?
-        }
         do {
-            let (data, _) = try await URLSession.shared.data(from: components.url!)
-            let response = try JSONDecoder().decode(Response.self, from: data)
+            let response = try await JSONFetch.get(Forecast.self, from: components.url!)
+            guard mine == generation else { return }
             weather = Weather(
                 temperature: response.current.temperature_2m,
                 apparent: response.current.apparent_temperature,
@@ -100,8 +136,10 @@ final class WeatherModule: NSObject, NotchModule, CLLocationManagerDelegate {
                 rainChance: response.daily?.precipitation_probability_max?.first ?? nil,
                 place: place.name
             )
+            weatherPlace = key
             problem = nil
         } catch {
+            guard mine == generation else { return }
             problem = weather == nil ? "Weather unavailable" : nil // keep showing the last reading
             notchLog.notice("weather refresh failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -127,16 +165,16 @@ final class WeatherModule: NSObject, NotchModule, CLLocationManagerDelegate {
             URLQueryItem(name: "count", value: "1"),
             URLQueryItem(name: "language", value: Locale.current.language.languageCode?.identifier ?? "en"),
         ]
-        struct Search: Decodable {
-            struct Result: Decodable {
-                let name: String
-                let latitude: Double
-                let longitude: Double
-            }
-            let results: [Result]?
+        let search: Search
+        do {
+            search = try await JSONFetch.get(Search.self, from: components.url!)
+        } catch {
+            // Offline or a server error: the city may well exist.
+            problem = "Weather unavailable"
+            notchLog.notice("city search failed: \(error.localizedDescription, privacy: .public)")
+            return nil
         }
-        guard let (data, _) = try? await URLSession.shared.data(from: components.url!),
-              let result = (try? JSONDecoder().decode(Search.self, from: data))?.results?.first else {
+        guard let result = search.results?.first else {
             problem = "City not found"
             return nil
         }
@@ -172,19 +210,32 @@ final class WeatherModule: NSObject, NotchModule, CLLocationManagerDelegate {
         default:
             break
         }
-        locationContinuation?.resume(returning: nil)
+        finishLocation(nil)
+        locationRequest &+= 1
+        let request = locationRequest
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.locationTimeout)
+            // Still waiting for this same request (unanswered permission prompt, no fix).
+            guard let self, self.locationRequest == request, self.locationContinuation != nil else { return }
+            self.problem = "Location unavailable"
+            self.finishLocation(nil)
+        }
         return await withCheckedContinuation { continuation in
             locationContinuation = continuation
             manager.requestLocation()
         }
     }
 
+    /// Resumes the pending location request, if any (exactly once).
+    private func finishLocation(_ location: CLLocation?) {
+        locationContinuation?.resume(returning: location)
+        locationContinuation = nil
+    }
+
+    // CLLocationManager calls its delegate on the thread it was created on: the main thread.
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         let location = locations.last
-        MainActor.assumeIsolated {
-            locationContinuation?.resume(returning: location)
-            locationContinuation = nil
-        }
+        MainActor.assumeIsolated { finishLocation(location) }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
@@ -193,8 +244,7 @@ final class WeatherModule: NSObject, NotchModule, CLLocationManagerDelegate {
             // While permission is pending, wait for the authorization change instead.
             guard status != .notDetermined else { return }
             problem = "Location unavailable"
-            locationContinuation?.resume(returning: nil)
-            locationContinuation = nil
+            finishLocation(nil)
         }
     }
 
@@ -202,12 +252,16 @@ final class WeatherModule: NSObject, NotchModule, CLLocationManagerDelegate {
         let status = manager.authorizationStatus
         MainActor.assumeIsolated {
             switch status {
-            case .authorizedAlways:
-                if locationContinuation != nil { locationManager?.requestLocation() }
+            case .authorizedAlways, .authorizedWhenInUse:
+                if locationContinuation != nil {
+                    locationManager?.requestLocation()
+                } else if weather == nil, settings.useLocation {
+                    // Allowed after the request gave up (or in System Settings): try now.
+                    refreshNow()
+                }
             case .denied, .restricted:
                 problem = "Allow Location in System Settings, or choose a city"
-                locationContinuation?.resume(returning: nil)
-                locationContinuation = nil
+                finishLocation(nil)
             default:
                 break
             }

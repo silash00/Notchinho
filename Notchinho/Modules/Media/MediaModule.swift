@@ -41,7 +41,7 @@ final class MediaModule: NotchModule {
     }
 
     func makeSettings() -> AnyView? {
-        AnyView(MediaSettingsView(settings: settings))
+        AnyView(MediaSettingsView(settings: settings) { [weak self] in self?.settingsChanged() })
     }
 
     func send(_ command: MediaRemoteAdapter.Command) {
@@ -230,13 +230,12 @@ private struct ControlButton: View {
 
 private struct MediaSettingsView: View {
     @Bindable var settings: MediaSettings
+    let onEarsChanged: () -> Void
 
     var body: some View {
         Toggle("Show an island when the track changes", isOn: $settings.trackIslands)
         Toggle("Show artwork beside the notch while playing", isOn: $settings.showEars)
-            .onChange(of: settings.showEars) {
-                (ModuleRegistry.shared.module(id: "media") as? MediaModule)?.settingsChanged()
-            }
+            .onChange(of: settings.showEars) { onEarsChanged() }
         Text("Works with any app that reports Now Playing (Music, Spotify, browsers…) through ungive/mediaremote-adapter.")
             .font(.caption)
             .foregroundStyle(.secondary)

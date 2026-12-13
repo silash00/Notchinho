@@ -116,13 +116,15 @@ enum DemoRenderer {
                              subagents: ["1": "Review the hook server", "2": "Find usages"]),
                 AgentSession(id: "b", project: "api-server", status: .finished, updatedAt: now.addingTimeInterval(-360)),
             ])
+        // Relative to the fixed clock the card reads in demos ("in 12 min", "15:54–16:24").
+        let clock = clockDate
         (registry.module(id: "calendar") as? CalendarModule)?.applyDemo([
-            .init(id: "1", title: "Design review", start: now.addingTimeInterval(12 * 60),
-                  end: now.addingTimeInterval(42 * 60), color: .blue, joinURL: URL(string: "https://meet.google.com/abc-defg-hij")),
-            .init(id: "2", title: "1:1", start: now.addingTimeInterval(3 * 3600),
-                  end: now.addingTimeInterval(3.5 * 3600), color: .purple, joinURL: nil),
-            .init(id: "3", title: "Sprint planning", start: now.addingTimeInterval(5 * 3600),
-                  end: now.addingTimeInterval(6 * 3600), color: .orange, joinURL: nil),
+            .init(id: "1", title: "Design review", start: clock.addingTimeInterval(12 * 60),
+                  end: clock.addingTimeInterval(42 * 60), color: .blue, joinURL: URL(string: "https://meet.google.com/abc-defg-hij")),
+            .init(id: "2", title: "1:1", start: clock.addingTimeInterval(3 * 3600),
+                  end: clock.addingTimeInterval(3.5 * 3600), color: .purple, joinURL: nil),
+            .init(id: "3", title: "Sprint planning", start: clock.addingTimeInterval(5 * 3600),
+                  end: clock.addingTimeInterval(6 * 3600), color: .orange, joinURL: nil),
         ])
         (registry.module(id: "weather") as? WeatherModule)?.applyDemo(WeatherModule.Weather(
             temperature: 24, apparent: 26, code: 2, isDay: true, high: 27, low: 18, rainChance: 20, place: "São Paulo"))

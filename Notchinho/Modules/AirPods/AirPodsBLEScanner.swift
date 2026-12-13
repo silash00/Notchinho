@@ -2,7 +2,7 @@ import CoreBluetooth
 import Foundation
 
 /// Battery and charging state decoded from an AirPods "proximity pairing" advertisement.
-struct AirPodsAdvertisement: Equatable {
+struct AirPodsAdvertisement: Equatable, Sendable {
     /// Model code as advertised (bytes 3–4), e.g. 0x2024 for AirPods Pro 2.
     let model: UInt16
     let left: Int?
@@ -43,6 +43,13 @@ struct AirPodsAdvertisement: Equatable {
         self.rssi = rssi
     }
 
+    /// Same model and battery state, whatever the signal strength.
+    func sameReading(as other: AirPodsAdvertisement) -> Bool {
+        model == other.model && left == other.left && right == other.right && caseBattery == other.caseBattery
+            && leftCharging == other.leftCharging && rightCharging == other.rightCharging
+            && caseCharging == other.caseCharging
+    }
+
     /// Advertised model codes are byte-swapped relative to the Bluetooth product ID on some
     /// models, so accept either order.
     func matches(productID: Int) -> Bool {
@@ -52,45 +59,92 @@ struct AirPodsAdvertisement: Equatable {
 }
 
 /// Listens for AirPods advertisements nearby (they broadcast while the case lid is open).
-@MainActor
-final class AirPodsBLEScanner: NSObject, CBCentralManagerDelegate {
-    var onAdvertisement: ((AirPodsAdvertisement) -> Void)?
-    var onUnavailable: ((String) -> Void)?
+///
+/// Every Apple device around keeps advertising, so in a busy room this sees hundreds of
+/// packets a second: they are parsed and filtered on a private queue, and only close-range
+/// AirPods readings reach the main thread, at most about once a second unless they change.
+/// All mutable state lives on `queue`, hence `@unchecked Sendable`.
+final class AirPodsBLEScanner: NSObject, CBCentralManagerDelegate, @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.silash00.Notchinho.airpods-scan", qos: .utility)
+    private let minimumRSSI: Int
+    private let onAdvertisement: @MainActor @Sendable (AirPodsAdvertisement) -> Void
+    /// A message to show in Settings, or nil when scanning works.
+    private let onProblem: @MainActor @Sendable (String?) -> Void
 
+    // Only touched on `queue`.
     private var central: CBCentralManager?
+    private var wantsScan = false
+    private var lastForwarded: (advertisement: AirPodsAdvertisement, at: Date)?
 
-    func start() {
-        guard central == nil else { return }
-        central = CBCentralManager(delegate: self, queue: .main)
+    init(minimumRSSI: Int,
+         onAdvertisement: @escaping @MainActor @Sendable (AirPodsAdvertisement) -> Void,
+         onProblem: @escaping @MainActor @Sendable (String?) -> Void) {
+        self.minimumRSSI = minimumRSSI
+        self.onAdvertisement = onAdvertisement
+        self.onProblem = onProblem
     }
 
-    func stop() {
-        central?.stopScan()
-        central?.delegate = nil
-        central = nil
-    }
-
-    nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        let state = central.state
-        MainActor.assumeIsolated {
-            switch state {
-            case .poweredOn:
-                self.central?.scanForPeripherals(withServices: nil,
-                                                 options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
-            case .unauthorized:
-                onUnavailable?("Allow Bluetooth for Notchinho in System Settings")
-            case .poweredOff:
-                onUnavailable?("Bluetooth is off")
-            default:
-                break
+    /// Scans or not. The Bluetooth manager (and its permission prompt) is only created the
+    /// first time scanning is wanted.
+    func setScanning(_ scanning: Bool) {
+        queue.async { [self] in
+            wantsScan = scanning
+            if scanning, central == nil {
+                central = CBCentralManager(delegate: self, queue: queue)
             }
+            applyScanState()
         }
     }
 
-    nonisolated func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
-                                    advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        guard let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
-              let advertisement = AirPodsAdvertisement(manufacturerData: data, rssi: RSSI.intValue) else { return }
-        MainActor.assumeIsolated { onAdvertisement?(advertisement) }
+    /// Stops scanning and releases the Bluetooth manager.
+    func invalidate() {
+        queue.async { [self] in
+            wantsScan = false
+            central?.stopScan()
+            central?.delegate = nil
+            central = nil
+            lastForwarded = nil
+        }
+    }
+
+    private func applyScanState() {
+        guard let central, central.state == .poweredOn else { return }
+        if wantsScan, !central.isScanning {
+            // Duplicates on: the battery readings change while the case stays open.
+            central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        } else if !wantsScan, central.isScanning {
+            central.stopScan()
+            lastForwarded = nil
+        }
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        let problem: String? = switch central.state {
+        case .unauthorized: "Allow Bluetooth for Notchinho in System Settings"
+        case .poweredOff: "Bluetooth is off"
+        default: nil
+        }
+        applyScanState()
+        let onProblem = onProblem
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { onProblem(problem) }
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        let rssi = RSSI.intValue
+        // 127 means "unknown"; anything weaker than the threshold is across the room.
+        guard rssi < 0, rssi >= minimumRSSI,
+              let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+              let advertisement = AirPodsAdvertisement(manufacturerData: data, rssi: rssi) else { return }
+        let now = Date()
+        if let last = lastForwarded, last.advertisement.sameReading(as: advertisement),
+           now.timeIntervalSince(last.at) < 1 { return }
+        lastForwarded = (advertisement, now)
+        let onAdvertisement = onAdvertisement
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { onAdvertisement(advertisement) }
+        }
     }
 }

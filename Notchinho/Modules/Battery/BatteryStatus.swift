@@ -40,7 +40,8 @@ struct BatteryStatus: Equatable {
     var isFull: Bool { isCharged || percent >= 100 }
 
     var symbol: String {
-        if isPluggedIn { return "battery.100percent.bolt" }
+        if isCharging || (isPluggedIn && isFull) { return "battery.100percent.bolt" }
+        if isPluggedIn { return "powerplug.fill" }
         switch percent {
         case ..<13: return "battery.0percent"
         case ..<38: return "battery.25percent"
