@@ -1,9 +1,12 @@
 name: CI
 
+# Docs-only changes don't need a macOS build.
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', '.github/ISSUE_TEMPLATE/**', '.github/pull_request_template.md']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', '.github/ISSUE_TEMPLATE/**', '.github/pull_request_template.md']
   workflow_dispatch:
 
 permissions:
@@ -14,8 +17,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Two runners in parallel: Debug + tests, and the Release build (which has caught
+  # compiler crashes the Debug build didn't). Same setup steps for both.
   build:
-    name: Build and test
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: test
+            name: Test (Debug)
+          - kind: release
+            name: Build Release
     runs-on: macos-26
     timeout-minutes: 30
     env:
@@ -63,16 +76,12 @@ jobs:
 
       # No Config/Local.xcconfig on CI, so the app is signed ad-hoc (see Config/Signing.xcconfig).
       # Warnings fail the build: the project promises zero warnings (AGENTS.md).
-      - name: Build Debug
-        run: |
-          xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Debug \
-            -derivedDataPath build.noindex -destination 'platform=macOS,arch=arm64' \
-            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build
-
+      # `test` builds the Debug app first, so there is no separate Debug build step.
       # Hosted in the Debug app, which skips its normal startup under tests (no socket, no
       # ~/.claude). The hook-script tests use /bin/sh and /usr/bin/nc like Claude Code does.
       # The runner is Apple Silicon; a plain 'platform=macOS' could also match a Rosetta destination.
-      - name: Test
+      - name: Build Debug and test
+        if: matrix.kind == 'test'
         run: |
           xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Debug \
             -derivedDataPath build.noindex -destination 'platform=macOS,arch=arm64' \
@@ -81,6 +90,7 @@ jobs:
       # A generic destination builds every architecture (Apple Silicon + Intel); a concrete
       # "My Mac" destination would build only the runner's.
       - name: Build Release
+        if: matrix.kind == 'release'
         run: |
           xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Release \
             -derivedDataPath build.noindex -destination 'generic/platform=macOS' \
@@ -89,11 +99,13 @@ jobs:
       # upload-artifact drops file permissions and follows symlinks, which breaks an .app
       # (executable bit, framework links, code signature); ship a ditto zip instead.
       - name: Zip Release app
+        if: matrix.kind == 'release'
         run: |
           ditto -c -k --sequesterRsrc --keepParent \
             build.noindex/Build/Products/Release/Notchinho.app "Notchinho-${GITHUB_SHA}.zip"
 
       - name: Upload Release app
+        if: matrix.kind == 'release'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Notchinho-${{ github.sha }}
