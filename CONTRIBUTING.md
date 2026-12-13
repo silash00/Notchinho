@@ -10,7 +10,7 @@ make run        # compila (Debug) e abre o app
 make project    # gera o Notchinho.xcodeproj para abrir no Xcode
 ```
 
-O `Notchinho.xcodeproj` é gerado a partir do `project.yml` e não vai para o Git. Edite o `project.yml`, não o projeto.
+O `Notchinho.xcodeproj` é gerado a partir do `project.yml` e não vai para o Git. Edite o `project.yml`, não o projeto. O `Info.plist` e o `Notchinho.entitlements` também são gerados, mas vão para o Git: depois de mudar o `project.yml`, rode `make project` e inclua os dois no commit.
 
 Para uma assinatura estável no seu Mac (evita pedir permissões a cada build), veja **Configuração → Assinatura** no README.
 
@@ -45,6 +45,16 @@ Usa um agente de IA? O [`AGENTS.md`](AGENTS.md) e a skill [`.claude/skills/new-m
 
 - Logs: `/usr/bin/log stream --style compact --predicate 'subsystem == "com.silash00.Notchinho"'`.
 - A versão de debug aceita comandos de teste (ilha, hover, mídia, bateria); veja `DebugCommands` em `Notchinho/Debug/SnapshotRenderer.swift`.
+
+## Publicando uma versão
+
+1. No `project.yml`, suba o `MARKETING_VERSION` (ex.: `0.2.0`) e some 1 ao `CURRENT_PROJECT_VERSION`. Rode `make project` e `make build`.
+2. No `CHANGELOG.md`, transforme `[Não lançado]` em `[0.2.0] - AAAA-MM-DD`, abra um `[Não lançado]` vazio e atualize os links de comparação no fim do arquivo.
+3. Faça o commit na `main` e crie a tag com o mesmo número: `git tag v0.2.0 && git push origin v0.2.0`.
+4. O workflow **Release** compila o app a partir da tag (ad-hoc, sem Team ID), confere a versão, o adaptador de mídia e a assinatura, e envia `Notchinho-0.2.0.zip` e o `.sha256` para um rascunho de release.
+5. Revise o rascunho no GitHub (notas, destaques, instruções de instalação) e publique.
+
+Se o workflow falhar, corrija na `main`, apague a tag (`git push --delete origin v0.2.0 && git tag -d v0.2.0`) e crie de novo.
 
 ## Estilo
 

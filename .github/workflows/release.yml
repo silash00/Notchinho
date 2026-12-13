@@ -1,0 +1,129 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching MARKETING_VERSION in project.yml): this builds the app
+# from that tag, checks it and uploads the zip and its SHA-256 to a draft release.
+# See "Publicando uma versão" in CONTRIBUTING.md.
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and upload
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write # create the draft release and upload its assets
+    env:
+      # Same Xcode as CI (path listed in actions/runner-images macos-26 readme).
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+
+      - name: Install build tools
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list cmake >/dev/null 2>&1 || brew install cmake
+          xcodegen --version
+          cmake --version
+
+      - name: Check tag matches the version
+        id: meta
+        run: |
+          version="$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9][0-9.]*\)"\{0,1\} *$/\1/p' project.yml | head -n 1)"
+          target="$(sed -n 's/^ *macOS: *"\{0,1\}\([0-9][0-9.]*\)"\{0,1\} *$/\1/p' project.yml | head -n 1)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match MARKETING_VERSION $version in project.yml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+
+      # Built from scratch (no cache): the release must come from the pinned adapter source.
+      - name: Build media adapter and generate project
+        run: make project
+
+      # Ad-hoc, no team: there is no Config/Local.xcconfig here, and the overrides make sure
+      # nothing personal could end up in the signature. The generic destination builds both
+      # architectures (Apple Silicon + Intel).
+      - name: Build Release
+        run: |
+          xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Release \
+            -derivedDataPath build.noindex -destination 'generic/platform=macOS' \
+            CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build
+
+      - name: Verify the app
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TARGET: ${{ steps.meta.outputs.target }}
+        run: |
+          set -euo pipefail
+          app=build.noindex/Build/Products/Release/Notchinho.app
+          adapter="$app/Contents/Resources/MediaRemoteAdapter"
+
+          # a <= b for dotted versions (BSD sort has no -V).
+          version_le() {
+            [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$1" ]
+          }
+
+          test -f "$adapter/VERSION" || { echo "::error::media adapter missing from the app"; exit 1; }
+          cat "$adapter/VERSION"
+          for binary in "$app/Contents/MacOS/Notchinho" \
+                        "$adapter/MediaRemoteAdapter.framework/MediaRemoteAdapter"; do
+            for arch in arm64 x86_64; do
+              minos="$(vtool -arch "$arch" -show-build "$binary" | awk '/minos/ { print $2; exit }')"
+              echo "$(basename "$binary") $arch minos=$minos"
+              if [ -z "$minos" ] || ! version_le "$minos" "$TARGET"; then
+                echo "::error::$(basename "$binary") ($arch) needs macOS $minos, app supports $TARGET"
+                exit 1
+              fi
+            done
+          done
+
+          shown="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          [ "$shown" = "$VERSION" ] || { echo "::error::Info.plist says $shown, expected $VERSION"; exit 1; }
+
+          codesign --verify --deep --strict "$app"
+          codesign -dvv "$app" 2>&1 | grep -E '^(Signature|TeamIdentifier|CodeDirectory)'
+          if codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q get-task-allow; then
+            echo "::error::Release build has get-task-allow"
+            exit 1
+          fi
+
+      - name: Zip and checksum
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          zip="Notchinho-$VERSION.zip"
+          ditto -c -k --sequesterRsrc --keepParent build.noindex/Build/Products/Release/Notchinho.app "$zip"
+          shasum -a 256 "$zip" | tee "$zip.sha256"
+
+      # Creates a draft when the release doesn't exist yet; review the notes and publish by hand.
+      - name: Upload to the release
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          zip="Notchinho-$VERSION.zip"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "Notchinho $VERSION" \
+              --notes "Veja o [CHANGELOG](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). SHA-256: \`$(cut -d ' ' -f 1 "$zip.sha256")\`"
+          fi
+          gh release upload "$TAG" "$zip" "$zip.sha256" --repo "$GITHUB_REPOSITORY" --clobber

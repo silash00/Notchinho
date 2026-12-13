@@ -1,6 +1,8 @@
 name: Notchinho
 options:
-  bundleIdPrefix: com.silash00
+  # Older XcodeGen versions generate a different project; CI and contributors use 2.49+.
+  minimumXcodeGenVersion: 2.49.0
+  # The bundle ID lives in Config/Signing.xcconfig (a persisted contract: see AGENTS.md).
   deploymentTarget:
     macOS: "14.0"
   createIntermediateGroups: true
@@ -36,10 +38,15 @@ targets:
     entitlements:
       path: Notchinho/Notchinho.entitlements
       properties:
+        # No App Sandbox: the app reads ~/.claude (usage logs) and edits ~/.claude/settings.json
+        # (hooks), runs /usr/bin/perl for the media adapter, reads the Claude Code Keychain item
+        # (another app's) and listens on a Unix socket in Application Support. Hardened runtime
+        # stays on.
         com.apple.security.app-sandbox: false
         # Hardened-runtime resource access
         com.apple.security.personal-information.calendars: true
         com.apple.security.personal-information.location: true
+        # Only enforced inside the sandbox; kept so a future sandboxed build keeps Bluetooth.
         com.apple.security.device.bluetooth: true
     # Signing lives in Config/Signing.xcconfig (+ optional, untracked Config/Local.xcconfig).
     configFiles:
@@ -48,4 +55,10 @@ targets:
     settings:
       base:
         ENABLE_HARDENED_RUNTIME: YES
+        DEAD_CODE_STRIPPING: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        # Xcode adds get-task-allow to every non-archive build, which lets other processes
+        # attach to the app despite the hardened runtime. Only Debug needs it.
+        Release:
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO

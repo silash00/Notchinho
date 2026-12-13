@@ -6,10 +6,15 @@ LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/Launc
 
 ADAPTER := Vendor/MediaRemoteAdapter/VERSION
 
+# An explicit destination avoids xcodebuild's "multiple matching destinations" warning.
+XCODEBUILD := xcodebuild -project Notchinho.xcodeproj -scheme Notchinho \
+	-destination "platform=macOS,arch=$(shell uname -m)" -derivedDataPath build.noindex -allowProvisioningUpdates -quiet
+
 .PHONY: project build run install clean vendor demo
 
-# Builds the Now Playing adapter once (needs cmake).
-$(ADAPTER):
+# Builds the Now Playing adapter (needs cmake). Rebuilt when the script changes (new tag,
+# commit or flags); after changing the deployment target in project.yml, run `make vendor`.
+$(ADAPTER): Scripts/build-mediaremote-adapter.sh
 	Scripts/build-mediaremote-adapter.sh
 
 vendor:
@@ -19,8 +24,7 @@ project: $(ADAPTER)
 	xcodegen generate
 
 build: project
-	xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Debug \
-		-derivedDataPath build.noindex -allowProvisioningUpdates -quiet build
+	$(XCODEBUILD) -configuration Debug build
 
 run: build
 	-pkill -x Notchinho
@@ -28,8 +32,7 @@ run: build
 
 # Release build copied to /Applications (use this copy for Launch at login).
 install: project
-	xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Release \
-		-derivedDataPath build.noindex -allowProvisioningUpdates -quiet build
+	$(XCODEBUILD) -configuration Release build
 	-pkill -x Notchinho
 	rm -rf /Applications/Notchinho.app
 	cp -R $(RELEASE_APP) /Applications/

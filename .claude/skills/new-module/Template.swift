@@ -23,6 +23,8 @@ final class TemplateModule: NotchModule {
 
     @ObservationIgnored private var context: ModuleContext?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    /// The island this module posted last, so stop() can take it down.
+    @ObservationIgnored private var islandID: UUID?
     private static let interval: TimeInterval = 10 * 60 // minutes, not seconds
 
     func start(context: ModuleContext) {
@@ -39,6 +41,8 @@ final class TemplateModule: NotchModule {
     func stop() {
         refreshTask?.cancel()
         refreshTask = nil
+        if let islandID { context?.dismissIsland(islandID) }
+        islandID = nil
         context?.clearLiveActivity(id)
         context = nil
     }
@@ -55,8 +59,9 @@ final class TemplateModule: NotchModule {
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
             let newValue = String(decoding: data, as: UTF8.self)
             if settings.notify, let old = value, old != newValue {
-                context?.showIsland(Island(symbol: symbol, tint: .teal, title: "Template changed",
-                                           subtitle: newValue))
+                let island = Island(symbol: symbol, tint: .teal, title: "Template changed", subtitle: newValue)
+                islandID = island.id
+                context?.showIsland(island)
             }
             value = newValue
             failed = false

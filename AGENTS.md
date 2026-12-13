@@ -20,9 +20,14 @@ brew install xcodegen cmake   # once
 make run        # build Debug and open it
 make build      # Debug build only — must finish with zero errors and zero warnings
 make project    # (re)generate Notchinho.xcodeproj from project.yml (+ build the media adapter)
+make vendor     # rebuild the media adapter (e.g. after changing the deployment target)
 make install    # Release build copied to /Applications
 make demo       # regenerate README images in docs/images (fake data)
+make clean      # delete build output and the generated Xcode project
 ```
+
+Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed; see
+"Publicando uma versão" in CONTRIBUTING.md.
 
 There is no test target yet; verification is `make build` plus running the app (below).
 
@@ -31,6 +36,8 @@ There is no test target yet; verification is `make build` plus running the app (
 ```
 project.yml              XcodeGen spec — the source of truth. Notchinho.xcodeproj, Info.plist
                          and the .entitlements file are GENERATED: never edit them by hand.
+                         Info.plist and .entitlements are committed: after changing project.yml,
+                         run `make project` and commit them with it.
 Config/                  Signing.xcconfig (ad-hoc by default, bundle ID) + optional Local.xcconfig
                          (gitignored, personal Team ID — never commit it)
 Notchinho/
@@ -42,7 +49,7 @@ Notchinho/
   Views/                 NotchView (shape, ears, islands), HomeView (open panel, card style)
   Settings/              AppSettings, launch at login, Settings window
   Debug/                 DEBUG-only: --snapshot, --demo, debug notifications
-Scripts/                 mediaremote-adapter build (pinned commit)
+Scripts/                 mediaremote-adapter build (pinned commit, app's deployment target)
 Vendor/                  built by `make vendor` (gitignored)
 ```
 

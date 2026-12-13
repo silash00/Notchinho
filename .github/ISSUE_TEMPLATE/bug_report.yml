@@ -35,6 +35,14 @@ body:
     validations:
       required: true
   - type: input
+    id: version
+    attributes:
+      label: Versão do Notchinho e de onde veio
+      description: Finder → Notchinho.app → Obter Informações. Diga se é um zip da página de releases ou compilado do código (qual commit).
+      placeholder: 0.1.0, zip da release
+    validations:
+      required: true
+  - type: input
     id: macos
     attributes:
       label: Versão do macOS e modelo do Mac
@@ -45,5 +53,5 @@ body:
     id: logs
     attributes:
       label: Logs (opcional)
-      description: "Saída de `log stream --predicate 'subsystem == \"com.silash00.Notchinho\"'` enquanto o problema acontece."
+      description: "Saída de `/usr/bin/log stream --predicate 'subsystem == \"com.silash00.Notchinho\"'` enquanto o problema acontece."
       render: shell

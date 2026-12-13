@@ -18,8 +18,14 @@ jobs:
     name: Build (Debug + Release)
     runs-on: macos-26
     timeout-minutes: 30
+    env:
+      # Pinned so a runner image update can't silently switch compilers
+      # (path listed in actions/runner-images macos-26 readme).
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Show toolchain
         run: |
@@ -31,25 +37,57 @@ jobs:
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           brew list cmake >/dev/null 2>&1 || brew install cmake
+          xcodegen --version
+          cmake --version
+
+      - name: Read deployment target
+        id: target
+        run: |
+          echo "macos=$(sed -n 's/^ *macOS: *"\{0,1\}\([0-9][0-9.]*\)"\{0,1\} *$/\1/p' project.yml | head -n 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache media adapter
+        id: adapter-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: Vendor/MediaRemoteAdapter
+          key: adapter-${{ runner.os }}-${{ hashFiles('Scripts/build-mediaremote-adapter.sh') }}-macos${{ steps.target.outputs.macos }}
+
+      # The restored files are older than the fresh checkout; without this make would
+      # consider the adapter stale and rebuild it.
+      - name: Mark cached adapter as current
+        if: steps.adapter-cache.outputs.cache-hit == 'true'
+        run: touch Vendor/MediaRemoteAdapter/VERSION
 
       - name: Build media adapter and generate project
         run: make project
 
       # No Config/Local.xcconfig on CI, so the app is signed ad-hoc (see Config/Signing.xcconfig).
+      # Warnings fail the build: the project promises zero warnings (AGENTS.md).
       - name: Build Debug
         run: |
           xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Debug \
-            -derivedDataPath build.noindex -destination 'platform=macOS' build
+            -derivedDataPath build.noindex -destination 'platform=macOS' \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build
 
+      # A generic destination builds every architecture (Apple Silicon + Intel); a concrete
+      # "My Mac" destination would build only the runner's.
       - name: Build Release
         run: |
           xcodebuild -project Notchinho.xcodeproj -scheme Notchinho -configuration Release \
-            -derivedDataPath build.noindex -destination 'platform=macOS' build
+            -derivedDataPath build.noindex -destination 'generic/platform=macOS' \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build
+
+      # upload-artifact drops file permissions and follows symlinks, which breaks an .app
+      # (executable bit, framework links, code signature); ship a ditto zip instead.
+      - name: Zip Release app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            build.noindex/Build/Products/Release/Notchinho.app "Notchinho-${GITHUB_SHA}.zip"
 
       - name: Upload Release app
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Notchinho-${{ github.sha }}
-          path: build.noindex/Build/Products/Release/Notchinho.app
+          path: Notchinho-${{ github.sha }}.zip
           if-no-files-found: error
           retention-days: 14

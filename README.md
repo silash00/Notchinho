@@ -47,7 +47,7 @@ Em Macs sem notch, o app desenha um notch virtual no topo da tela.
 
 ### Por que o Notchinho
 
-- **Leve:** o app tem cerca de 3 MB, ocupa em torno de 70 MB de memória e fica perto de 0% de CPU em repouso. As animações usam os efeitos nativos dos SF Symbols, que o próprio sistema anima.
+- **Leve:** o download tem cerca de 2 MB (uns 6 MB instalado, com Apple Silicon e Intel), ocupa em torno de 70 MB de memória e fica perto de 0% de CPU em repouso. As animações usam os efeitos nativos dos SF Symbols, que o próprio sistema anima.
 - **Rápido:** abre com o hover em menos de 0,2 s (ajustável), e as ilhas aparecem na hora.
 - **Fácil de configurar:** funciona assim que abre. Cada permissão é pedida só quando o módulo precisa dela, e o próprio notch oferece conectar o Claude Code, sem precisar procurar nas configurações.
 
@@ -237,7 +237,7 @@ make demo
 
 ## Contribuindo
 
-Veja o [CONTRIBUTING.md](CONTRIBUTING.md). Mudanças estão no [CHANGELOG.md](CHANGELOG.md).
+Veja o [CONTRIBUTING.md](CONTRIBUTING.md). Mudanças estão no [CHANGELOG.md](CHANGELOG.md). Falhas de segurança: siga o [SECURITY.md](SECURITY.md), não abra uma issue pública.
 
 ## Créditos
 
