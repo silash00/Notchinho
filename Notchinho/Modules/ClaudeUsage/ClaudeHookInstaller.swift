@@ -45,24 +45,33 @@ enum ClaudeHookInstaller {
         """
     }
 
+    /// The path is single-quoted for the shell Claude Code runs hooks with (a `'` in it is
+    /// closed, escaped and reopened). It still contains the `Notchinho/claude-hook.sh` marker.
     private static func command(for event: String) -> String {
-        "\"\(scriptURL.path)\" \(event)"
+        let quoted = scriptURL.path.replacingOccurrences(of: "'", with: "'\\''")
+        return "'\(quoted)' \(event)"
     }
 
     /// Our hook groups for one event.
     private static func groups(for event: String) -> [[String: Any]] {
-        func hook(_ name: String, status: String? = nil) -> [String: Any] {
-            var hook: [String: Any] = ["type": "command", "command": command(for: name)]
-            hook["statusMessage"] = status // shown in Claude Code's spinner while we wait
-            return hook
+        func hook(_ name: String) -> [String: Any] {
+            ["type": "command", "command": command(for: name)]
+        }
+        /// A hook that waits for the user: says so in Claude Code's spinner, and lets the
+        /// script's own `nc` timeout end the wait before Claude Code would kill it.
+        func waitingHook(_ name: String, status: String) -> [String: Any] {
+            var entry = hook(name)
+            entry["statusMessage"] = status
+            entry["timeout"] = approvalTimeout + 15
+            return entry
         }
         switch event {
         case "PermissionRequest":
-            return [["matcher": "", "hooks": [hook(event, status: "Waiting for approval in the notch…")]]]
+            return [["matcher": "", "hooks": [waitingHook(event, status: "Waiting for approval in the notch…")]]]
         case "PreToolUse":
             return [
                 ["matcher": "", "hooks": [hook(event)]],
-                ["matcher": questionEvent, "hooks": [hook(questionEvent, status: "Waiting for your answer in the notch…")]],
+                ["matcher": questionEvent, "hooks": [waitingHook(questionEvent, status: "Waiting for your answer in the notch…")]],
             ]
         default:
             return [["matcher": "", "hooks": [hook(event)]]]
@@ -73,18 +82,18 @@ enum ClaudeHookInstaller {
         (hook["command"] as? String)?.contains("Notchinho/claude-hook.sh") == true
     }
 
-    /// True when hooks are installed by an older Notchinho: the script or the hook list
-    /// is out of date.
+    /// True when hooks are installed by an older Notchinho: the script, or our hook groups
+    /// for any event, differ from what this version installs.
     private static var needsUpgrade: Bool {
-        guard isInstalled else { return false }
+        guard isInstalled, let hooks = (try? readSettings())?["hooks"] as? [String: Any] else { return false }
         let installedScript = try? String(contentsOf: scriptURL, encoding: .utf8)
-        let preToolUse = ((try? readSettings())?["hooks"] as? [String: Any])?["PreToolUse"] as? [[String: Any]] ?? []
-        let hasQuestionHook = preToolUse.contains { group in
-            ((group["hooks"] as? [[String: Any]]) ?? []).contains {
-                ($0["command"] as? String) == command(for: questionEvent)
+        guard installedScript == script else { return true }
+        return events.contains { event in
+            let installed = ((hooks[event] as? [[String: Any]]) ?? []).filter { group in
+                ((group["hooks"] as? [[String: Any]]) ?? []).contains(where: isOurs)
             }
+            return !(installed as NSArray).isEqual(to: groups(for: event))
         }
-        return installedScript != script || !hasQuestionHook
     }
 
     /// Brings hooks installed by an older version up to date. Only runs when they are
@@ -170,7 +179,30 @@ enum ClaudeHookInstaller {
         var data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         data.append(0x0A)
         // Write through a symlink (dotfile managers) instead of replacing it with a file.
-        try data.write(to: settingsURL.resolvingSymlinksInPath(), options: .atomic)
+        let target = settingsURL.resolvingSymlinksInPath()
+        // Keep the file's permissions: settings.json can hold API keys in `env`, and a plain
+        // atomic write would recreate it with the default (world-readable) mode.
+        var info = stat()
+        let mode: mode_t = stat(target.path, &info) == 0 ? info.st_mode & 0o7777 : 0o644
+        let temp = target.deletingLastPathComponent()
+            .appendingPathComponent(".\(target.lastPathComponent).notchinho-\(UUID().uuidString)")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, mode)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        fchmod(fd, mode) // open() applies the umask
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            unlink(temp.path)
+            throw error
+        }
+        guard rename(temp.path, target.path) == 0 else {
+            let code = errno
+            unlink(temp.path)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
     }
 
     /// Keeps a copy of the user's settings from before Notchinho first touched them.

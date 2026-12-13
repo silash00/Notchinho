@@ -22,9 +22,10 @@ struct ClaudeLocalUsage: Sendable, Equatable {
     }
 }
 
-/// Scans transcripts off the main thread. Parsed results are cached per file (by size and
-/// modification date), so each refresh only re-reads transcripts that changed, and files are
-/// memory-mapped instead of loaded into memory as text.
+/// Scans transcripts off the main thread. Transcripts are append-only, so each file's parsed
+/// records are cached with the offset of the last complete line read: a refresh only reads
+/// what was appended since (or the whole file again if it shrank or was replaced). Files are
+/// read in chunks rather than memory-mapped, so a file truncated mid-read can't crash us.
 actor ClaudeLocalUsageScanner {
     private struct Record {
         /// Message id + request id; streaming writes the same response more than once.
@@ -33,13 +34,29 @@ actor ClaudeLocalUsageScanner {
         let tokens: Int
     }
 
+    private struct FileID: Equatable {
+        let device: dev_t
+        let inode: ino_t
+    }
+
     private struct CachedFile {
+        let id: FileID
         let modified: Date
         let size: Int
+        /// Bytes parsed so far: the end of the last complete line.
+        let offset: UInt64
         let records: [Record]
     }
 
     private var cache: [URL: CachedFile] = [:]
+    private let decoder = JSONDecoder()
+    private let formatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    private static let chunkSize = 4 << 20
 
     /// Totals for today, the last 5 hours and each of the last 30 days.
     func scan(now: Date = Date()) -> ClaudeLocalUsage {
@@ -72,9 +89,12 @@ actor ClaudeLocalUsageScanner {
             let records: [Record]
             if let cached = cache[url], cached.modified == modified, cached.size == size {
                 records = cached.records
+            } else if let updated = read(url, modified: modified, size: size, since: since) {
+                cache[url] = updated
+                records = updated.records
             } else {
-                records = Self.parse(url)
-                cache[url] = CachedFile(modified: modified, size: size, records: records)
+                cache[url] = nil
+                continue
             }
 
             for record in records where seenKeys.insert(record.key).inserted {
@@ -94,6 +114,38 @@ actor ClaudeLocalUsageScanner {
         return usage
     }
 
+    /// Reads what was appended to `url` since the cached offset, or the whole file when it is
+    /// new, shrank, or is a different file now. Records older than `since` are dropped.
+    private func read(_ url: URL, modified: Date, size: Int, since: Date) -> CachedFile? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else { return nil }
+        let id = FileID(device: info.st_dev, inode: info.st_ino)
+
+        var offset: UInt64 = 0
+        var records: [Record] = []
+        if let cached = cache[url], cached.id == id, size > cached.size, UInt64(info.st_size) >= cached.offset {
+            offset = cached.offset
+            records = cached.records.filter { $0.timestamp >= since }
+        }
+        do {
+            try handle.seek(toOffset: offset)
+            var pending = Data()
+            while let chunk = try handle.read(upToCount: Self.chunkSize), !chunk.isEmpty {
+                pending.append(chunk)
+                // A line still being written stays for the next refresh.
+                guard let lastNewline = pending.lastIndex(of: 0x0A) else { continue }
+                parseLines(pending[pending.startIndex..<lastNewline], since: since, into: &records)
+                offset += UInt64(lastNewline - pending.startIndex + 1)
+                pending = Data(pending[(lastNewline + 1)...])
+            }
+        } catch {
+            return nil
+        }
+        return CachedFile(id: id, modified: modified, size: size, offset: offset, records: records)
+    }
+
     /// Index of the day `date` falls in (binary search over the day starts), nil if before.
     private static func dayIndex(of date: Date, in dayStarts: [Date]) -> Int? {
         guard let first = dayStarts.first, date >= first else { return nil }
@@ -108,24 +160,18 @@ actor ClaudeLocalUsageScanner {
     private static let usageMarker = Data("\"usage\"".utf8)
     private static let assistantMarker = Data("\"assistant\"".utf8)
 
-    /// Assistant messages with token usage in one transcript.
-    private static func parse(_ url: URL) -> [Record] {
-        guard let data = try? Data(contentsOf: url, options: .alwaysMapped) else { return [] }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let decoder = JSONDecoder()
-        var records: [Record] = []
-
+    /// Assistant messages with token usage in complete transcript lines.
+    private func parseLines(_ data: Data, since: Date, into records: inout [Record]) {
         for line in data.split(separator: 0x0A, omittingEmptySubsequences: true)
-        where line.range(of: usageMarker) != nil && line.range(of: assistantMarker) != nil {
+        where line.range(of: Self.usageMarker) != nil && line.range(of: Self.assistantMarker) != nil {
             guard let entry = try? decoder.decode(Entry.self, from: line),
                   entry.type == "assistant",
                   let message = entry.message, let tokens = message.usage?.total,
-                  let timestamp = entry.timestamp.flatMap(formatter.date(from:)) else { continue }
+                  let timestamp = entry.timestamp.flatMap(formatter.date(from:)),
+                  timestamp >= since else { continue }
             let key = (message.id ?? UUID().uuidString) + (entry.requestId ?? "")
             records.append(Record(key: key, timestamp: timestamp, tokens: tokens))
         }
-        return records
     }
 
     private struct Entry: Decodable {

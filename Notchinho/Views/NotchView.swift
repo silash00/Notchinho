@@ -211,6 +211,7 @@ private struct IslandView: View {
                 .buttonStyle(IslandButtonStyle(role: action.role))
                 .lineLimit(1)
                 .fixedSize()
+                .armedAfterAppear()
         }
     }
 
@@ -234,12 +235,22 @@ private struct IslandView: View {
                 Text(island.title)
                     .font(.system(size: 13, weight: .semibold))
                 if let subtitle = island.subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.6))
-                        // Islands with buttons (approvals) show their detail on up to two lines.
-                        .lineLimit(island.actions.isEmpty ? 1 : 2)
-                        .truncationMode(.middle)
+                    if island.actions.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        // Islands with buttons (approvals, questions) show their detail in
+                        // full on up to two lines, scaled down rather than truncated: for an
+                        // approval it is exactly what gets allowed.
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.7)
+                    }
                 }
             }
             .lineLimit(1)
@@ -265,5 +276,28 @@ private struct IslandButtonStyle: ButtonStyle {
         case .destructive: .red.opacity(0.8)
         case .normal: .white.opacity(0.15)
         }
+    }
+}
+
+extension View {
+    /// Ignores clicks for a moment after appearing, so a prompt that pops up under the
+    /// pointer, or replaces the one just answered, can't be answered by the same click.
+    func armedAfterAppear(_ delay: Duration = .milliseconds(600)) -> some View {
+        modifier(ArmedAfterAppear(delay: delay))
+    }
+}
+
+private struct ArmedAfterAppear: ViewModifier {
+    let delay: Duration
+    @State private var armed = false
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(!armed)
+            .opacity(armed ? 1 : 0.6)
+            .task {
+                try? await Task.sleep(for: delay)
+                if !Task.isCancelled { armed = true }
+            }
     }
 }

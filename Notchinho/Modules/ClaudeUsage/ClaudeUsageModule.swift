@@ -23,11 +23,21 @@ final class ClaudeUsageModule: NotchModule {
 
     @ObservationIgnored private var context: ModuleContext?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var manualRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lastPlanFetch = Date.distantPast
     @ObservationIgnored private var blockedUntil: Date?
+    /// Set when there is no login to read (or the Keychain said no): polling again would only
+    /// fail again, or show the Keychain prompt every few minutes. Cleared by a manual refresh
+    /// or by toggling plan limits.
+    @ObservationIgnored private var planPaused = false
     @ObservationIgnored private var server: ClaudeHookServer?
+    @ObservationIgnored private var expiryTasks: [ClaudeHookServer.ReplyChannel: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activationObserver: NSObjectProtocol?
     @ObservationIgnored private let localScanner = ClaudeLocalUsageScanner()
 
     private static let planInterval: TimeInterval = 5 * 60
+    /// Minimum time between plan fetches asked for by clicking the card.
+    private static let manualPlanInterval: TimeInterval = 30
     private static let tickInterval: TimeInterval = 60
     private static let thresholds = [95.0, 80.0]
     static let accent = Color(red: 0.85, green: 0.47, blue: 0.34)
@@ -50,17 +60,12 @@ final class ClaudeUsageModule: NotchModule {
         self.context = context
         ClaudeHookInstaller.upgradeIfNeeded()
         startServer()
+        observeTerminalActivation()
         offerConnectionOnce()
+        // Weak between ticks, so the loop never keeps the module alive across the sleep.
         refreshTask = Task { [weak self] in
-            var lastPlanFetch = Date.distantPast
             while !Task.isCancelled {
-                guard let self else { return }
-                await self.refreshLocal()
-                if Date().timeIntervalSince(lastPlanFetch) >= Self.planInterval {
-                    lastPlanFetch = Date()
-                    await self.refreshPlan()
-                }
-                self.pruneSessions()
+                await self?.tick()
                 try? await Task.sleep(for: .seconds(Self.tickInterval))
             }
         }
@@ -69,16 +74,16 @@ final class ClaudeUsageModule: NotchModule {
     func stop() {
         refreshTask?.cancel()
         refreshTask = nil
-        for approval in approvals {
-            server?.reply(to: approval.id, with: nil)
-            context?.dismissIsland(approval.islandID)
+        manualRefreshTask?.cancel()
+        manualRefreshTask = nil
+        if let activationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
         }
-        approvals.removeAll()
-        for question in questions {
-            server?.reply(to: question.id, with: nil)
-            context?.dismissIsland(question.islandID)
+        activationObserver = nil
+        for channel in pendingChannels {
+            server?.reply(to: channel, with: nil)
+            forgetPending(channel)
         }
-        questions.removeAll()
         server?.stop()
         server = nil
         context?.clearLiveActivity(id)
@@ -88,11 +93,35 @@ final class ClaudeUsageModule: NotchModule {
     func makeCard() -> AnyView? { AnyView(ClaudeCard(module: self)) }
     func makeSettings() -> AnyView? { AnyView(ClaudeSettingsView(module: self)) }
 
+    /// Clicking the card. Local totals always refresh; the plan API at most every 30 s.
     func refreshNow() {
-        Task {
-            await refreshLocal()
+        manualRefreshTask?.cancel()
+        manualRefreshTask = Task { [weak self] in
+            await self?.refreshLocal()
+            await self?.refreshPlanManually()
+        }
+    }
+
+    /// Plan limits were switched on or off in Settings.
+    func planSettingChanged() {
+        planPaused = false
+        blockedUntil = nil
+        lastPlanFetch = .distantPast
+        if settings.usePlanLimits {
+            if context != nil { refreshNow() } // not while the module is switched off
+        } else {
+            plan = nil
+            planError = nil
+        }
+    }
+
+    private func tick() async {
+        await refreshLocal()
+        if !planPaused, Date().timeIntervalSince(lastPlanFetch) >= Self.planInterval {
+            lastPlanFetch = Date()
             await refreshPlan()
         }
+        pruneSessions()
     }
 
     // MARK: - Hooks connection
@@ -140,8 +169,15 @@ final class ClaudeUsageModule: NotchModule {
         try? FileManager.default.createDirectory(at: ClaudeHookInstaller.supportDirectory, withIntermediateDirectories: true)
         let server = ClaudeHookServer(
             path: ClaudeHookInstaller.socketPath,
-            onEvent: { [weak self] event in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.handle(event) } }
+            onEvent: { [weak self] raw in
+                // Decoded here, on the server's queue: payloads can be megabytes (tool output,
+                // file contents) and must not be parsed on the main thread.
+                let event = AgentHookEvent(name: raw.name, payload: raw.payload)
+                let channel = raw.replyChannel
+                let ancestors = raw.ancestors
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.handle(event, replyChannel: channel, ancestors: ancestors) }
+                }
             },
             onReplyChannelClosed: { [weak self] channel in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.pendingAbandoned(channel) } }
@@ -150,6 +186,8 @@ final class ClaudeUsageModule: NotchModule {
         do {
             try server.start()
             self.server = server
+        } catch is ClaudeHookServer.AlreadyRunning {
+            notchLog.error("claude hook server not started: another Notchinho is already listening on the socket; quit it to get Claude Code events here")
         } catch {
             notchLog.error("claude hook server failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -157,19 +195,20 @@ final class ClaudeUsageModule: NotchModule {
 
     // MARK: - Agent events
 
-    private func handle(_ raw: ClaudeHookServer.Event) {
+    private func handle(_ event: AgentHookEvent?, replyChannel: ClaudeHookServer.ReplyChannel?, ancestors: [pid_t]) {
         // Events queued just before stop() must not create prompts nobody can see.
-        guard context != nil, let event = AgentHookEvent(name: raw.name, payload: raw.payload) else {
-            if let channel = raw.replyChannel { server?.reply(to: channel, with: nil) }
+        guard context != nil, let event else {
+            if let replyChannel { server?.reply(to: replyChannel, with: nil) }
             return
         }
-        notchLog.notice("claude hook \(event.name, privacy: .public) \(event.project, privacy: .private(mask: .hash))")
+        notchLog.debug("claude hook \(event.name, privacy: .public) \(event.project, privacy: .private(mask: .hash))")
 
         // Later activity from the same agent means its pending prompt was answered elsewhere.
-        // The generic PreToolUse hook for AskUserQuestion runs alongside the question's own
-        // hook, so it says nothing about the question.
+        // Not notifications (Claude Code sends them about the very prompt that is waiting),
+        // and not the generic PreToolUse hook for AskUserQuestion, which runs alongside the
+        // question's own hook.
         let isQuestionEcho = event.name == "PreToolUse" && event.toolName == "AskUserQuestion"
-        if !ClaudeHookServer.replyEvents.contains(event.name), !isQuestionEcho {
+        if !ClaudeHookServer.replyEvents.contains(event.name), event.name != "Notification", !isQuestionEcho {
             clearPending(for: event.sessionID, agentID: event.agentID)
         }
 
@@ -178,7 +217,7 @@ final class ClaudeUsageModule: NotchModule {
         session.project = event.project
         session.updatedAt = Date()
         if session.terminalPID == nil {
-            session.terminalPID = Self.terminalApp(from: raw.ancestors)
+            session.terminalPID = Self.terminalApp(from: ancestors)
         }
         let quiet = terminalInFront(session)
 
@@ -189,7 +228,8 @@ final class ClaudeUsageModule: NotchModule {
             session.status = .working("Thinking…")
             session.turnStartedAt = Date()
         case "PreToolUse":
-            session.status = .working(event.toolSummary)
+            // The question's own event sets "Question for you"; this echo may arrive after it.
+            if !isQuestionEcho { session.status = .working(event.toolSummary) }
             if event.isSubagentLaunch, let toolUseID = event.toolUseID {
                 let input = event.json["tool_input"] as? [String: Any]
                 session.subagents[toolUseID] = (input?["description"] as? String)
@@ -200,13 +240,13 @@ final class ClaudeUsageModule: NotchModule {
             if let toolUseID = event.toolUseID { session.subagents[toolUseID] = nil }
         case "PermissionRequest":
             session.status = .waiting("Needs approval")
-            if let channel = raw.replyChannel {
-                requestApproval(event, channel: channel, quiet: quiet)
+            if let replyChannel {
+                requestApproval(event, channel: replyChannel, quiet: quiet)
             }
         case "AskUserQuestion":
             session.status = .waiting("Question for you")
-            if let channel = raw.replyChannel {
-                ask(event, channel: channel, quiet: quiet)
+            if let replyChannel {
+                ask(event, channel: replyChannel, quiet: quiet)
             }
         case "Notification":
             let type = event.json["notification_type"] as? String
@@ -235,9 +275,11 @@ final class ClaudeUsageModule: NotchModule {
             session.status = .failed(error)
             session.turnStartedAt = nil
             session.subagents.removeAll()
-            show(Island(symbol: "exclamationmark.triangle.fill", tint: .red,
-                        title: "Claude stopped · \(event.project)", subtitle: error, priority: .high),
-                 for: session, sound: quiet ? nil : .failed)
+            if !quiet {
+                show(Island(symbol: "exclamationmark.triangle.fill", tint: .red,
+                            title: "Claude stopped · \(event.project)", subtitle: error, priority: .high),
+                     for: session, sound: .failed)
+            }
         case "SessionEnd":
             clearPending(for: event.sessionID, agentID: nil, allAgents: true)
             sessions[event.sessionID] = nil
@@ -273,9 +315,10 @@ final class ClaudeUsageModule: NotchModule {
             server?.reply(to: channel, with: nil)
             return
         }
+        // The subtitle is the summary alone, so nothing else competes with it for space.
         var island = Island(symbol: "hand.raised.fill", tint: .orange,
-                            title: "Allow \(event.toolName)?",
-                            subtitle: "\(event.project) · \(summary)", duration: .infinity, priority: .high)
+                            title: "Allow \(event.toolName)? · \(event.project)",
+                            subtitle: summary, duration: .infinity, priority: .high)
         let islandID = island.id
         island.actions = [
             IslandAction(title: "Deny", role: .normal) { [weak self] in self?.answer(channel, allow: false, islandID: islandID) },
@@ -287,12 +330,13 @@ final class ClaudeUsageModule: NotchModule {
                                          summary: summary, agentID: event.agentID, islandID: islandID))
         context?.showIsland(island)
         play(.attention)
-        expireWhenHookGivesUp(channel, islandID: islandID)
+        expireWhenHookGivesUp(channel)
     }
 
-    /// `islandID`, when given, must match: a stale island can never answer another request.
-    func answer(_ channel: ClaudeHookServer.ReplyChannel, allow: Bool, islandID: UUID? = nil) {
-        guard let approval = approvals.first(where: { $0.id == channel && (islandID == nil || $0.islandID == islandID) }) else { return }
+    /// Only the notch's buttons call this, with the island (or card) they belong to: a stale
+    /// button can never answer another request.
+    func answer(_ channel: ClaudeHookServer.ReplyChannel, allow: Bool, islandID: UUID) {
+        guard let approval = approvals.first(where: { $0.id == channel && $0.islandID == islandID }) else { return }
         let decision: [String: Any] = allow
             ? ["behavior": "allow"]
             : ["behavior": "deny", "message": "Denied from Notchinho"]
@@ -300,17 +344,19 @@ final class ClaudeUsageModule: NotchModule {
         server?.reply(to: channel, with: try? JSONSerialization.data(withJSONObject: output))
         notchLog.notice("claude approval \(allow ? "allowed" : "denied", privacy: .public) \(approval.summary, privacy: .private(mask: .hash))")
 
-        approvals.removeAll { $0.id == channel }
-        context?.dismissIsland(approval.islandID)
-        // Brief confirmation of what was decided.
-        context?.showIsland(Island(
-            symbol: allow ? "checkmark.circle.fill" : "xmark.circle.fill",
-            tint: allow ? .green : .red,
-            title: allow ? "Allowed" : "Denied",
-            subtitle: "\(approval.project) · \(approval.summary)",
-            duration: 2,
-            priority: .high
-        ))
+        forgetPending(channel)
+        // Brief confirmation of what was decided, unless another prompt is waiting: it would
+        // queue behind that one and show up later, out of context.
+        if pendingChannels.isEmpty {
+            context?.showIsland(Island(
+                symbol: allow ? "checkmark.circle.fill" : "xmark.circle.fill",
+                tint: allow ? .green : .red,
+                title: allow ? "Allowed" : "Denied",
+                subtitle: "\(approval.project) · \(approval.summary)",
+                duration: 2,
+                priority: .high
+            ))
+        }
         if var session = sessions[approval.sessionID] {
             session.status = allow ? .working(approval.summary) : .working("Thinking…")
             sessions[approval.sessionID] = session
@@ -343,7 +389,7 @@ final class ClaudeUsageModule: NotchModule {
                                          question: question, agentID: event.agentID, islandID: islandID))
         context?.showIsland(island)
         play(.attention)
-        expireWhenHookGivesUp(channel, islandID: islandID)
+        expireWhenHookGivesUp(channel)
     }
 
     /// Sends one of the offered options as the answer. Only the notch's buttons call this.
@@ -359,8 +405,7 @@ final class ClaudeUsageModule: NotchModule {
         ]]
         server?.reply(to: channel, with: try? JSONSerialization.data(withJSONObject: output))
         notchLog.notice("claude question answered")
-        questions.removeAll { $0.id == channel }
-        context?.dismissIsland(pending.islandID)
+        forgetPending(channel)
         if var session = sessions[pending.sessionID] {
             session.status = .working("Thinking…")
             sessions[pending.sessionID] = session
@@ -372,34 +417,43 @@ final class ClaudeUsageModule: NotchModule {
     func answerQuestionInTerminal(_ channel: ClaudeHookServer.ReplyChannel, islandID: UUID) {
         guard let pending = questions.first(where: { $0.id == channel && $0.islandID == islandID }) else { return }
         server?.reply(to: channel, with: nil)
-        questions.removeAll { $0.id == channel }
-        context?.dismissIsland(pending.islandID)
+        forgetPending(channel)
         focusTerminal(pending.sessionID)
         updateLiveActivity()
     }
 
     // MARK: - Pending prompts
 
+    private var pendingChannels: [ClaudeHookServer.ReplyChannel] {
+        approvals.map(\.id) + questions.map(\.id)
+    }
+
     /// The hook gives up after its timeout and Claude Code asks in the terminal; drop ours too.
-    private func expireWhenHookGivesUp(_ channel: ClaudeHookServer.ReplyChannel, islandID: UUID) {
-        Task { [weak self] in
+    private func expireWhenHookGivesUp(_ channel: ClaudeHookServer.ReplyChannel) {
+        expiryTasks[channel] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Double(ClaudeHookInstaller.approvalTimeout)))
-            guard let self,
-                  self.approvals.contains(where: { $0.islandID == islandID })
-                    || self.questions.contains(where: { $0.islandID == islandID }) else { return }
+            guard !Task.isCancelled, let self else { return }
             self.server?.reply(to: channel, with: nil)
             self.pendingAbandoned(channel)
         }
     }
 
+    /// The hook went away (answered in the terminal, cancelled, timed out).
     private func pendingAbandoned(_ channel: ClaudeHookServer.ReplyChannel) {
+        guard pendingChannels.contains(channel) else { return }
+        forgetPending(channel)
+        updateLiveActivity()
+    }
+
+    /// Removes a pending prompt: its island, its expiry timer and its entry. Replying to the
+    /// hook is up to the caller.
+    private func forgetPending(_ channel: ClaudeHookServer.ReplyChannel) {
         let islands = approvals.filter { $0.id == channel }.map(\.islandID)
             + questions.filter { $0.id == channel }.map(\.islandID)
-        guard !islands.isEmpty else { return }
         approvals.removeAll { $0.id == channel }
         questions.removeAll { $0.id == channel }
+        expiryTasks.removeValue(forKey: channel)?.cancel()
         islands.forEach { context?.dismissIsland($0) }
-        updateLiveActivity()
     }
 
     /// Drops a session's pending prompts from `agentID` (nil = the main agent), answering
@@ -408,16 +462,12 @@ final class ClaudeUsageModule: NotchModule {
         func matches(_ session: String, _ agent: String?) -> Bool {
             session == sessionID && (allAgents || agent == agentID)
         }
-        for approval in approvals where matches(approval.sessionID, approval.agentID) {
-            server?.reply(to: approval.id, with: nil)
-            context?.dismissIsland(approval.islandID)
+        let channels = approvals.filter { matches($0.sessionID, $0.agentID) }.map(\.id)
+            + questions.filter { matches($0.sessionID, $0.agentID) }.map(\.id)
+        for channel in channels {
+            server?.reply(to: channel, with: nil)
+            forgetPending(channel)
         }
-        for question in questions where matches(question.sessionID, question.agentID) {
-            server?.reply(to: question.id, with: nil)
-            context?.dismissIsland(question.islandID)
-        }
-        approvals.removeAll { matches($0.sessionID, $0.agentID) }
-        questions.removeAll { matches($0.sessionID, $0.agentID) }
     }
 
     // MARK: - Terminal
@@ -433,6 +483,25 @@ final class ClaudeUsageModule: NotchModule {
     private func terminalInFront(_ session: AgentSession) -> Bool {
         guard settings.quietWhenFocused, let pid = session.terminalPID else { return false }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+
+    /// In quiet mode, switching to a session's terminal hands its waiting prompts back to
+    /// Claude Code, so they can be answered there instead of blocking until the timeout.
+    private func observeTerminalActivation() {
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            MainActor.assumeIsolated { self?.terminalActivated(pid) }
+        }
+    }
+
+    private func terminalActivated(_ pid: pid_t?) {
+        guard settings.quietWhenFocused, let pid, !pendingChannels.isEmpty else { return }
+        let sessionIDs = sessions.values.filter { $0.terminalPID == pid }.map(\.id)
+        guard !sessionIDs.isEmpty else { return }
+        sessionIDs.forEach { clearPending(for: $0, agentID: nil, allAgents: true) }
+        updateLiveActivity()
     }
 
     func canFocusTerminal(_ sessionID: String) -> Bool {
@@ -500,6 +569,14 @@ final class ClaudeUsageModule: NotchModule {
         local = await localScanner.scan()
     }
 
+    /// A click on the card: also retries after a pause, but not more often than every 30 s.
+    private func refreshPlanManually() async {
+        guard Date().timeIntervalSince(lastPlanFetch) >= Self.manualPlanInterval else { return }
+        planPaused = false
+        lastPlanFetch = Date()
+        await refreshPlan()
+    }
+
     private func refreshPlan() async {
         guard settings.usePlanLimits else {
             plan = nil
@@ -515,7 +592,11 @@ final class ClaudeUsageModule: NotchModule {
             announceThresholds(usage)
         } catch {
             planError = error
-            if case .rateLimited(let until) = error { blockedUntil = until }
+            switch error {
+            case .rateLimited(let until): blockedUntil = until
+            case .keychainDenied, .noCredentials: planPaused = true
+            default: break
+            }
             notchLog.notice("claude usage error \(error.message, privacy: .public)")
         }
     }
@@ -526,10 +607,16 @@ final class ClaudeUsageModule: NotchModule {
         for (name, window) in windows {
             guard let window, let threshold = Self.thresholds.first(where: { window.percent >= $0 }) else { continue }
             // Remember per reset period, so each threshold is announced once per window.
+            let prefix = "claude.alerted.\(name)."
             let period = window.resetsAt.map { String(Int($0.timeIntervalSince1970)) } ?? "unknown"
-            let key = "claude.alerted.\(name).\(period)"
-            guard UserDefaults.standard.double(forKey: key) < threshold else { continue }
-            UserDefaults.standard.set(threshold, forKey: key)
+            let key = prefix + period
+            let defaults = UserDefaults.standard
+            guard defaults.double(forKey: key) < threshold else { continue }
+            defaults.set(threshold, forKey: key)
+            // Earlier periods of this window are over: don't let their keys pile up.
+            for old in defaults.dictionaryRepresentation().keys where old.hasPrefix(prefix) && old != key {
+                defaults.removeObject(forKey: old)
+            }
 
             context.showIsland(Island(
                 symbol: "sparkle",
@@ -594,371 +681,6 @@ final class ClaudeUsageSettings {
         questionsInNotch = defaults.bool(forKey: Key.questions)
         quietWhenFocused = defaults.bool(forKey: Key.quiet)
         sounds = defaults.bool(forKey: Key.sounds)
-    }
-}
-
-// MARK: - Card
-
-private struct ClaudeCard: View {
-    let module: ClaudeUsageModule
-
-    var body: some View {
-        HStack(spacing: 14) {
-            UsageSection(module: module)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: module.refreshNow)
-                .help("Click to refresh usage")
-
-            Rectangle()
-                .fill(.white.opacity(0.12))
-                .frame(width: 1)
-                .padding(.vertical, 2)
-
-            AgentsSection(module: module)
-                .frame(width: 230)
-        }
-        .moduleCardStyle()
-    }
-}
-
-private struct UsageSection: View {
-    let module: ClaudeUsageModule
-
-    var body: some View {
-        HStack(spacing: 14) {
-            if module.settings.usePlanLimits {
-                if let plan = module.plan {
-                    LimitColumn(title: "Session", window: plan.session)
-                    LimitColumn(title: "Week", window: plan.week)
-                } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label("Plan usage", systemImage: "sparkle")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(module.planError?.message ?? "Loading…")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.white.opacity(0.55))
-                            .lineLimit(2)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Today")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.55))
-                Text(module.local.tokensToday.compactTokens)
-                    .font(.system(size: 14, weight: .semibold))
-                    .monospacedDigit()
-                DailyBars(values: module.local.dailyTokens)
-            }
-            .fixedSize()
-            .help(module.local.historyHelp)
-        }
-    }
-}
-
-private struct AgentsSection: View {
-    let module: ClaudeUsageModule
-
-    var body: some View {
-        if let approval = module.approvals.first {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Allow \(approval.summary)?")
-                    .font(.system(size: 10, weight: .semibold))
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .help(approval.summary)
-                HStack(spacing: 6) {
-                    Text(approval.project)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    SmallButton(title: "Deny", color: .white.opacity(0.15)) {
-                        module.answer(approval.id, allow: false, islandID: approval.islandID)
-                    }
-                    SmallButton(title: "Allow", color: .blue) {
-                        module.answer(approval.id, allow: true, islandID: approval.islandID)
-                    }
-                }
-            }
-        } else if let pending = module.questions.first {
-            QuestionPrompt(module: module, pending: pending)
-        } else if !module.hooksConnected {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Agent activity")
-                    .font(.system(size: 11, weight: .semibold))
-                Text("Connect Claude Code in Settings → Modules")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else if module.visibleSessions.isEmpty {
-            Label("No active sessions", systemImage: "moon.zzz")
-                .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.55))
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(module.visibleSessions.prefix(2)) { session in
-                    SessionRow(session: session)
-                        .contentShape(Rectangle())
-                        .onTapGesture { module.focusTerminal(session.id) }
-                        .help(module.canFocusTerminal(session.id) ? "Click to open the terminal" : "")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-private struct SessionRow: View {
-    let session: AgentSession
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-            Text(session.project)
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
-                .layoutPriority(1)
-            if !session.subagents.isEmpty {
-                Label("\(session.subagents.count)", systemImage: "arrow.triangle.branch")
-                    .font(.system(size: 9, weight: .semibold))
-                    .labelStyle(CompactLabelStyle())
-                    .foregroundStyle(ClaudeUsageModule.accent)
-                    .help(session.subagents.values.sorted().joined(separator: "\n"))
-                    .fixedSize()
-            }
-            Text(detail)
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.55))
-                .lineLimit(1)
-        }
-    }
-
-    private var color: Color {
-        switch session.status {
-        case .working: ClaudeUsageModule.accent
-        case .waiting: .yellow
-        case .finished: .green
-        case .failed: .red
-        case .idle: .white.opacity(0.4)
-        }
-    }
-
-    private var detail: String {
-        switch session.status {
-        case .working(let what): what
-        case .waiting(let why): why
-        case .finished: "Done · \(session.updatedAt.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))"
-        case .failed(let error): error
-        case .idle: "Idle"
-        }
-    }
-}
-
-/// "⑂ 2": icon and text tight together.
-private struct CompactLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 2) {
-            configuration.icon
-            configuration.title
-        }
-    }
-}
-
-/// A question from Claude, answered with its options (or a menu when they don't fit).
-private struct QuestionPrompt: View {
-    let module: ClaudeUsageModule
-    let pending: PendingQuestion
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(pending.question.text)
-                .font(.system(size: 10, weight: .semibold))
-                .lineLimit(2)
-                .help(pending.question.text)
-            HStack(spacing: 6) {
-                Text(pending.project)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(pending.question.options, id: \.self) { option in
-                            SmallButton(title: option, color: .blue) { answer(option) }
-                        }
-                        terminalButton
-                    }
-                    HStack(spacing: 6) {
-                        Menu {
-                            ForEach(pending.question.options, id: \.self) { option in
-                                Button(option) { answer(option) }
-                            }
-                        } label: {
-                            Text("Answer")
-                                .font(.system(size: 10, weight: .semibold))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3)
-                                .background(.blue, in: Capsule())
-                        }
-                        .menuStyle(.button)
-                        .buttonStyle(.plain)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        terminalButton
-                    }
-                }
-            }
-        }
-    }
-
-    private var terminalButton: some View {
-        SmallButton(title: "Terminal", color: .white.opacity(0.15)) {
-            module.answerQuestionInTerminal(pending.id, islandID: pending.islandID)
-        }
-    }
-
-    private func answer(_ option: String) {
-        module.answerQuestion(pending.id, with: option, islandID: pending.islandID)
-    }
-}
-
-/// Tokens per day as tiny bars, today highlighted.
-private struct DailyBars: View {
-    let values: [Int]
-
-    var body: some View {
-        let peak = max(values.max() ?? 0, 1)
-        HStack(alignment: .bottom, spacing: 0.5) {
-            ForEach(Array(values.enumerated()), id: \.offset) { index, value in
-                Rectangle()
-                    .fill(index == values.count - 1 ? ClaudeUsageModule.accent : .white.opacity(0.35))
-                    .frame(width: 1.5, height: max(1, 12 * CGFloat(value) / CGFloat(peak)))
-            }
-        }
-        .frame(height: 12, alignment: .bottom)
-    }
-}
-
-private struct SmallButton: View {
-    let title: String
-    let color: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3)
-                .background(color, in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct LimitColumn: View {
-    let title: String
-    let window: ClaudeUsageWindow?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Text(title)
-                    .foregroundStyle(.white.opacity(0.55))
-                Spacer(minLength: 2)
-                Text(window.map { "\(Int($0.percent.rounded()))%" } ?? "–")
-                    .fontWeight(.semibold)
-                    .monospacedDigit()
-            }
-            .font(.system(size: 11))
-
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.12))
-                    Capsule()
-                        .fill(color)
-                        .frame(width: proxy.size.width * CGFloat((window?.percent ?? 0) / 100))
-                }
-            }
-            .frame(height: 5)
-
-            Text(window?.resetsAt.map { "resets \(ClaudeUsageModule.resetText($0))" } ?? " ")
-                .font(.system(size: 9))
-                .foregroundStyle(.white.opacity(0.45))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var color: Color {
-        switch window?.percent ?? 0 {
-        case 95...: .red
-        case 80...: .orange
-        default: ClaudeUsageModule.accent
-        }
-    }
-}
-
-// MARK: - Settings
-
-private struct ClaudeSettingsView: View {
-    let module: ClaudeUsageModule
-    @State private var hookError: String?
-
-    var body: some View {
-        @Bindable var settings = module.settings
-
-        Toggle("Connect to Claude Code", isOn: Binding(
-            get: { module.hooksConnected },
-            set: { connect in
-                do {
-                    try module.setHooksConnected(connect)
-                    hookError = nil
-                } catch {
-                    hookError = error.localizedDescription
-                }
-            }
-        ))
-        Text("Adds Notchinho hooks to ~/.claude/settings.json (a backup is kept as settings.json.before-notchinho). Your other hooks are not changed. Start new Claude Code sessions to pick them up.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        if let hookError {
-            Text(hookError).font(.caption).foregroundStyle(.red)
-        }
-
-        Group {
-            Toggle("Approve tool permissions from the notch", isOn: $settings.approvalsInNotch)
-            Toggle("Answer Claude's questions from the notch", isOn: $settings.questionsInNotch)
-            Toggle("Stay quiet while the session's terminal is in front", isOn: $settings.quietWhenFocused)
-            Text("No islands or sounds for a session whose terminal you're already looking at; approvals and questions are asked there. Click a session or its island to bring its terminal to the front.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Toggle("Show activity beside the notch", isOn: $settings.showActivity)
-                .onChange(of: settings.showActivity) { module.settingsChanged() }
-            Toggle("Island when Claude is waiting for you", isOn: $settings.notifyWaiting)
-            Toggle("Island when a task finishes", isOn: $settings.notifyFinished)
-            Stepper("Only for tasks longer than \(Int(settings.minimumTurnSeconds)) s",
-                    value: $settings.minimumTurnSeconds, in: 0...300, step: 10)
-                .disabled(!settings.notifyFinished)
-            Toggle("Play sounds", isOn: $settings.sounds)
-        }
-        .disabled(!module.hooksConnected)
-
-        Toggle("Show plan limits (session and week)", isOn: $settings.usePlanLimits)
-        Text("Reads Claude Code's login from the Keychain and asks api.anthropic.com for your usage, like /usage. The endpoint is undocumented and may change. Token counts always come from local transcripts.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        Toggle("Alert at 80% and 95%", isOn: $settings.alerts)
-            .disabled(!settings.usePlanLimits)
     }
 }
 

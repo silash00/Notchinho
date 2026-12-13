@@ -50,7 +50,11 @@ struct PendingQuestion: Identifiable, Equatable {
 }
 
 /// One Claude Code hook event, decoded from the JSON Claude Code passes to hooks.
-struct AgentHookEvent {
+///
+/// `@unchecked Sendable` because it is decoded on the hook server's queue (payloads can be
+/// megabytes) and handed to the main actor: every stored property is a `let` set in `init`
+/// and the JSON objects are never mutated afterwards, so sharing them is safe.
+struct AgentHookEvent: @unchecked Sendable {
     let name: String
     let sessionID: String
     let project: String
@@ -92,33 +96,63 @@ struct AgentHookEvent {
     }
 
     /// What an approval prompt must show: the actual command or full path, not the agent's
-    /// description of it. nil when it's too long to show in full (Claude Code then asks in
-    /// the terminal, where the whole input is visible).
+    /// description of it. nil when it can't be shown faithfully: too long, inputs the summary
+    /// doesn't cover, or characters that could hide or reorder text. Claude Code then asks
+    /// in the terminal, where the whole input is visible.
     var approvalSummary: String? {
         let input = json["tool_input"] as? [String: Any] ?? [:]
-        let detail: String? = switch toolName {
+        let detail: String?
+        switch toolName {
         case "Bash":
-            input["command"] as? String
+            // Any other input (e.g. running outside the sandbox) changes what "Allow" means.
+            guard Set(input.keys).isSubset(of: Self.bashApprovalKeys) else { return nil }
+            detail = input["command"] as? String
         case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit":
-            ((input["file_path"] ?? input["notebook_path"]) as? String).map { ($0 as NSString).abbreviatingWithTildeInPath }
+            detail = ((input["file_path"] ?? input["notebook_path"]) as? String).map { ($0 as NSString).abbreviatingWithTildeInPath }
         case "WebFetch":
-            input["url"] as? String
+            detail = input["url"] as? String
         case "Grep", "Glob":
-            [input["pattern"] as? String, (input["path"] as? String).map { ($0 as NSString).abbreviatingWithTildeInPath }]
+            detail = [input["pattern"] as? String, (input["path"] as? String).map { ($0 as NSString).abbreviatingWithTildeInPath }]
                 .compactMap { $0 }.joined(separator: " in ")
         case "WebSearch":
-            input["query"] as? String
+            detail = input["query"] as? String
         default:
             // Other tools (MCP, …): their inputs can't be summarised safely.
-            nil
+            detail = nil
         }
-        guard let detail else { return nil }
-        let text = "\(toolName): \(detail.replacingOccurrences(of: "\n", with: " ⏎ "))"
+        guard let detail, let shown = Self.displayable(detail) else { return nil }
+        let text = "\(toolName): \(shown)"
         return text.count <= Self.maxApprovalLength ? text : nil
     }
 
-    /// About two lines in the approval island; anything longer goes to the terminal.
-    static let maxApprovalLength = 96
+    /// Bash inputs an approval summary fully describes (the description isn't shown, and
+    /// timeout / background don't change what runs).
+    private static let bashApprovalKeys: Set<String> = ["command", "description", "timeout", "run_in_background"]
+
+    /// `text` as shown in an approval, or nil when it contains characters that could hide or
+    /// reorder what is approved: line breaks other than `\n` (shown as ⏎), bidi overrides,
+    /// zero-width and other control or format characters.
+    private static func displayable(_ text: String) -> String? {
+        var shown = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\n":
+                shown.append(contentsOf: " ⏎ ".unicodeScalars)
+            case "\t":
+                shown.append(" ")
+            default:
+                switch scalar.properties.generalCategory {
+                case .control, .format, .lineSeparator, .paragraphSeparator: return nil
+                default: shown.append(scalar)
+                }
+            }
+        }
+        return String(shown)
+    }
+
+    /// Two lines in the approval island (scaled down a little if needed); anything longer
+    /// goes to the terminal.
+    static let maxApprovalLength = 80
 
     /// A single-choice question short enough to answer with buttons in an island.
     struct Question: Equatable {
@@ -140,7 +174,8 @@ struct AgentHookEvent {
               let rawOptions = first["options"] as? [[String: Any]], (2...4).contains(rawOptions.count),
               let data = try? JSONSerialization.data(withJSONObject: questions) else { return nil }
         let options = rawOptions.compactMap { $0["label"] as? String }
-        guard options.count == rawOptions.count,
+        // Labels are the answer, so they must be unique.
+        guard options.count == rawOptions.count, Set(options).count == options.count,
               options.allSatisfy({ !$0.isEmpty && $0.count <= Self.maxOptionLength }),
               options.reduce(0, { $0 + $1.count }) <= Self.maxOptionsLength else { return nil }
         return Question(text: text, options: options, questionsJSON: data)
