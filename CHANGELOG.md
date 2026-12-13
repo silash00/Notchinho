@@ -4,6 +4,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
+## [0.1.1] - 2026-12-13
+
 ### Adicionado
 
 - Claude Code: responder às perguntas do Claude (`AskUserQuestion`) com botões numa ilha.
@@ -56,5 +58,6 @@ Primeira versão pública.
 - `make install`, `make demo` e CI no GitHub Actions.
 - `AGENTS.md`, `CLAUDE.md` e a skill `new-module` (com template) para desenvolver com agentes de IA.
 
-[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.1.0...HEAD
+[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/silash00/Notchinho/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/silash00/Notchinho/releases/tag/v0.1.0
