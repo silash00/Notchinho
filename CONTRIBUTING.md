@@ -44,7 +44,7 @@ Usa um agente de IA? O [`AGENTS.md`](AGENTS.md) e a skill [`.claude/skills/new-m
 ## Depurando
 
 - Logs: `/usr/bin/log stream --style compact --predicate 'subsystem == "com.silash00.Notchinho"'`.
-- A versão de debug aceita comandos de teste (ilha, hover, mídia, bateria); veja `DebugCommands` em `Notchinho/Debug/SnapshotRenderer.swift`.
+- A versão de debug aceita comandos de teste (ilha, hover, mídia, bateria); veja `Notchinho/Debug/DebugCommands.swift`.
 
 ## Publicando uma versão
 

@@ -111,7 +111,7 @@ requires an explicit migration and a CHANGELOG entry:
 2. `make run`, hover the notch, check the card and Settings → Modules.
 3. Logs: `log stream --style compact --predicate 'subsystem == "com.silash00.Notchinho"'`
    (use `/usr/bin/log` in zsh).
-4. Debug builds listen for commands (see `Debug/SnapshotRenderer.swift`, `DebugCommands`), e.g.
+4. Debug builds listen for commands (see `Debug/DebugCommands.swift`), e.g.
    ```sh
    swift -e 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("com.silash00.Notchinho.debug"), object: "island", userInfo: nil, deliverImmediately: true)'
    ```

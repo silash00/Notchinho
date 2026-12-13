@@ -12,11 +12,37 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - Claude Code: sons opcionais quando uma tarefa termina ou o Claude precisa de você.
 - Claude Code: subagentes em andamento ao lado de cada sessão e tokens por dia dos últimos 30 dias no card.
 - Ilhas com mais de dois botões mostram os botões numa linha própria.
+- Botão "Open Login Items" em Settings quando o macOS pede aprovação para iniciar com o sistema.
+- Rótulos de acessibilidade nos botões de ícone; "Reduzir movimento" desliga as animações do notch.
+- Fluxo de release no GitHub Actions (tag `v*`), `SECURITY.md`, Dependabot para as actions e CI que falha com avisos.
+
+### Corrigido
+
+- O adaptador de mídia da v0.1.0 exigia o macOS da máquina de build (27.2); agora é compilado para o macOS 14, como o app. Sem isso o Now Playing provavelmente não funcionava em versões anteriores do macOS.
+- Builds Release não levam mais o entitlement `get-task-allow` (outros processos podiam se anexar ao app).
+- Aprovações no notch: o texto não é mais cortado no meio (o projeto foi para o título e o texto encolhe para caber), comandos com caracteres invisíveis ou de controle e Bash com parâmetros extras são perguntados no terminal, e os botões só respondem 0,6 s depois de aparecer, para um clique duplo não aprovar o pedido seguinte.
+- Uma segunda cópia do app aberta não toma mais o socket da primeira.
+- Ao trazer o terminal da sessão para a frente (modo silencioso), aprovações e perguntas pendentes voltam para o terminal em vez de bloqueá-lo.
+- Negar o acesso ao Keychain não gera mais um pedido novo a cada 5 minutos.
+- Ilhas de prioridade alta (aprovações, perguntas) passam na frente das outras; a música não enfileira mais ilhas de faixas antigas.
+- Em Macs sem notch, as ilhas ficam sempre na mesma tela, e acordar o Mac não fecha mais o painel aberto.
+- O painel fecha de forma confiável 300 ms depois que o mouse sai, e não abre sozinho quando uma ilha some sob o ponteiro.
+- O brilho das ilhas que esperam resposta para de pulsar depois de alguns segundos.
+- Calendário: reuniões canceladas somem, eventos de dia inteiro não geram aviso, o link de Join só aceita https e apps de chamada conhecidos, e a permissão concedida depois passa a valer sem reabrir o app.
+- Bateria: com o carregador conectado sem carregar, a ilha diz "Plugged in".
+- Clima: trocar de cidade não mostra mais o clima da anterior, e erros de rede não aparecem como "City not found".
+- Apps: clicar num app aberto sem janelas abre uma janela, como no Dock.
+
+### Desempenho
+
+- Menos trabalho na thread principal e menos acordadas em repouso: eventos dos hooks, música (capa reduzida), Calendário e Bluetooth são processados fora dela; o uso local do Claude lê só o que foi acrescentado aos registros; o scan dos AirPods só roda quando nenhum fone pareado está conectado; o servidor de hooks só usa timer enquanto há conexões.
 
 ### Alterado
 
 - Os hooks já instalados são atualizados sozinhos ao abrir o app: entra um hook de `PreToolUse` só para `AskUserQuestion`, e aprovação e pergunta mostram "Waiting for … in the notch…" no Claude Code enquanto esperam. Versões anteriores do app continuam funcionando com os hooks novos.
 - Um pedido de permissão de um subagente não é mais cancelado pela atividade de outro agente da mesma sessão.
+- Os hooks esperando resposta ganham `timeout` explícito, e o caminho do script passa a ir entre aspas simples (reinstalado sozinho ao abrir o app).
+- AirPods: bateria atualizada a cada 60 s, só com o fone conectado.
 
 ## [0.1.0] - 2026-12-12
 
