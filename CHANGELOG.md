@@ -4,6 +4,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
+## [0.2.0] - 2026-12-13
+
 ### Adicionado
 
 - Now Playing: clique ou arraste a barra de progresso para pular para outro ponto da música.
@@ -71,6 +73,7 @@ Primeira versão pública.
 - `make install`, `make demo` e CI no GitHub Actions.
 - `AGENTS.md`, `CLAUDE.md` e a skill `new-module` (com template) para desenvolver com agentes de IA.
 
-[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.1.1...HEAD
+[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/silash00/Notchinho/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/silash00/Notchinho/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/silash00/Notchinho/releases/tag/v0.1.0
