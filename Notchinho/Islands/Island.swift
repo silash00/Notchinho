@@ -38,6 +38,9 @@ struct Island: Identifiable, Equatable {
     /// A new island with the same key replaces this one, whether it is showing or still
     /// waiting (e.g. "media.track": only the latest track is worth showing).
     var replaceKey: String? = nil
+    /// Dropped if it hasn't shown by then: it waited (behind other islands, or while nobody
+    /// was at the Mac) until it was old news, like a track that has since ended.
+    var expiresAt: Date? = nil
     /// Module that posted the island, set by its `ModuleContext` so the registry can
     /// remove what a module left behind when it stops.
     var owner: String? = nil

@@ -191,6 +191,8 @@ final class CalendarModule: NotchModule {
             var island = Island(symbol: "calendar", tint: meeting.color, title: meeting.title,
                                 subtitle: "Starts \(meeting.start.formatted(.relative(presentation: .named))) · \(meeting.start.formatted(date: .omitted, time: .shortened))",
                                 duration: 12, priority: .high)
+            // Waits for the user if nobody is at the Mac, but not past the start.
+            island.expiresAt = meeting.start
             if let url = meeting.joinURL {
                 island.actions = [IslandAction(title: "Join", role: .primary) { NSWorkspace.shared.open(url) }]
             }

@@ -12,6 +12,7 @@ final class NotchManager {
     /// so it doesn't move with keyboard focus.
     private var primaryID: CGDirectDisplayID?
     private let islands = IslandQueue()
+    private let presence = PresenceMonitor()
     private var liveActivities: [String: (activity: LiveActivity, priority: Int, owner: String)] = [:]
     private var screenObserver: NSObjectProtocol?
     /// Coalesces bursts of screen-parameter notifications (wake, display arrangement).
@@ -46,6 +47,10 @@ final class NotchManager {
             }
         }
         islands.defaultDuration = { AppSettings.shared.islandDuration }
+        presence.onChange = { [weak self] away in
+            self?.islands.isHeld = away
+        }
+        presence.start()
         AppSettings.shared.onDisplaysChanged = { [weak self] in
             self?.rebuildControllers()
         }
@@ -83,6 +88,9 @@ final class NotchManager {
             },
             closePanel: { [weak self] in
                 self?.closePrimary()
+            },
+            isUserAway: { [weak self] in
+                self?.presence.isAway ?? false
             }
         ))
 
@@ -131,6 +139,9 @@ final class NotchManager {
         case "hover-enter": primary?.onHoverChange?(true)
         case "hover-leave": primary?.onHoverChange?(false)
         case "toggle": togglePrimary()
+        // Pretends the session is locked / unlocked, to see islands wait for the user.
+        case "away": presence.set(.locked, away: true)
+        case "back": presence.set(.locked, away: false)
         case "settings": NSApp.activate(); NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
         case "media-demo", "media-pause", "media-clear":
             guard let media = ModuleRegistry.shared.module(id: "media") as? MediaModule else { return }

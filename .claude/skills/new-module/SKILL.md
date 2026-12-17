@@ -37,6 +37,9 @@ doesn't need (settings, islands, polling). Rules that the template already follo
 - Never log personal data as `.public`; use `privacy: .private(mask: .hash)`.
 - The card uses `.moduleCardStyle(height: module.cardHeight)` and stays legible at ~180 pt wide.
 - Settings keys: `"<id>.<name>"`, registered defaults in `init`, written in `didSet`.
+- Islands wait in a queue, and nothing shows while nobody is at the Mac (asleep, displays off,
+  locked). Events that are old news after a while get `expiresAt`; events that repeat (a new
+  state replacing the last) get a `replaceKey`, so coming back doesn't replay a pile of them.
 
 ## 3. Register it
 

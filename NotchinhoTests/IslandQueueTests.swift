@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Notchinho
 
@@ -11,12 +12,14 @@ struct IslandQueueTests {
     }
 
     private func island(_ title: String, _ priority: Island.Priority = .normal,
-                        duration: Double? = nil, key: String? = nil, owner: String? = nil) -> Island {
+                        duration: Double? = nil, key: String? = nil, owner: String? = nil,
+                        expiresAt: Date? = nil) -> Island {
         var island = Island(symbol: "circle", title: title)
         island.priority = priority
         island.duration = duration
         island.replaceKey = key
         island.owner = owner
+        island.expiresAt = expiresAt
         return island
     }
 
@@ -125,5 +128,49 @@ struct IslandQueueTests {
         #expect(!(await waitUntil(timeout: 1.5) { queue.current == nil }))
         queue.isPaused = false
         #expect(await waitUntil(timeout: 5) { queue.current == nil })
+    }
+
+    // MARK: - Nobody at the Mac
+
+    @Test func holdsEverythingWhileNobodyIsThere() {
+        queue.isHeld = true
+        queue.enqueue(island("Normal"))
+        queue.enqueue(island("Approval", .high, duration: .infinity))
+        #expect(queue.current == nil)
+        queue.isHeld = false
+        #expect(drain() == ["Approval", "Normal"])
+    }
+
+    @Test func holdingPutsTheShowingIslandBack() {
+        var seen: [String?] = []
+        queue.onChange = { seen.append($0?.title) }
+        queue.enqueue(island("Meeting soon"))
+        queue.isHeld = true
+        #expect(queue.current == nil)
+        #expect(seen == ["Meeting soon", nil], "hidden, not left to time out unseen")
+        queue.isHeld = false
+        #expect(queue.current?.title == "Meeting soon")
+    }
+
+    @Test func dropsWhatExpiredWhileHeld() {
+        var clock = Date()
+        queue.now = { clock }
+        queue.isHeld = true
+        queue.enqueue(island("Charging 64%", key: "battery.charger", expiresAt: clock.addingTimeInterval(60)))
+        queue.enqueue(island("Charging 68%", key: "battery.charger", expiresAt: clock.addingTimeInterval(60)))
+        queue.enqueue(island("Low battery", .high))
+        queue.enqueue(island("Meeting", expiresAt: clock.addingTimeInterval(600)))
+        clock.addTimeInterval(300)
+        queue.isHeld = false
+        #expect(drain() == ["Low battery", "Meeting"])
+    }
+
+    @Test func dropsWhatExpiredWaitingBehindOthers() {
+        var clock = Date()
+        queue.now = { clock }
+        queue.enqueue(island("Approval", .high, duration: .infinity))
+        queue.enqueue(island("Track", key: "media.track", expiresAt: clock.addingTimeInterval(10)))
+        clock.addTimeInterval(30)
+        #expect(drain() == ["Approval"])
     }
 }

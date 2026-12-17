@@ -52,6 +52,9 @@ final class AirPodsModule: NotchModule {
     /// Strong signal only: the case must be right next to the Mac.
     private static let nearbyRSSI = -60
     private static let nearbyTimeout: TimeInterval = 12
+    /// Connection and case islands that waited longer than this (e.g. while the Mac was
+    /// locked) are old news. The low-battery warning has no expiry.
+    private static let newsLifetime: TimeInterval = 30
     /// IOBluetooth has no battery notifications, so poll, but only while connected.
     private static let batteryPoll: Duration = .seconds(60)
 
@@ -170,10 +173,11 @@ final class AirPodsModule: NotchModule {
             guard self.settings.connectIsland,
                   let headphones = self.headphones.first(where: { $0.id == address }) else { return }
             self.lastConnectIsland[address] = Date()
-            self.context?.showIsland(Island(symbol: headphones.modelSymbol, tint: .white,
-                                            title: headphones.name,
-                                            subtitle: headphones.hasBattery ? Self.batteryText(headphones) : "Connected",
-                                            duration: 5))
+            var island = Island(symbol: headphones.modelSymbol, tint: .white, title: headphones.name,
+                                subtitle: headphones.hasBattery ? Self.batteryText(headphones) : "Connected",
+                                duration: 5)
+            island.expiresAt = Date().addingTimeInterval(Self.newsLifetime)
+            self.context?.showIsland(island)
             self.lowAnnounced.remove(headphones.id)
         }
     }
@@ -236,6 +240,7 @@ final class AirPodsModule: NotchModule {
         lastNearbyIsland = Date()
         var island = Island(symbol: device.modelSymbol, tint: .white, title: device.name,
                             subtitle: current.map(Self.batteryText) ?? "Nearby", duration: 8)
+        island.expiresAt = Date().addingTimeInterval(Self.newsLifetime)
         island.actions = [IslandAction(title: "Connect", role: .primary) { [weak self] in self?.connect(device) }]
         context?.showIsland(island)
     }

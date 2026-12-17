@@ -259,4 +259,15 @@ struct ClaudeUsageModuleTests {
         #expect(module.sessions["s1"]?.status == .finished)
         #expect(notch.liveActivity == nil)
     }
+
+    /// Coming back after a while shows each project's latest state, not every turn that
+    /// finished meanwhile: session islands of one project replace each other in the queue.
+    @Test func sessionIslandsReplaceEachOtherPerProject() throws {
+        settings.minimumTurnSeconds = 0
+        try send("Stop", ["session_id": "s1", "last_assistant_message": "Done."])
+        try send("Notification", ["session_id": "s2", "notification_type": "idle_prompt", "message": "Waiting"])
+        try send("StopFailure", ["session_id": "s1", "error": "rate_limit"])
+        #expect(notch.islands.map(\.title) == ["Claude finished · app", "Claude is waiting · app", "Claude stopped · app"])
+        #expect(Set(notch.islands.map(\.replaceKey)) == ["claude.session.app"])
+    }
 }

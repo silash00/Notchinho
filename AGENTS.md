@@ -30,14 +30,15 @@ make clean      # delete build output and the generated Xcode project
 Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed; see
 "Publicando uma versão" in CONTRIBUTING.md.
 
-Tests live in `NotchinhoTests/` (Swift Testing, hosted in the app, which skips its normal startup
-and menu-bar icon under tests). They cover hook-event parsing and approval summaries, the
-settings.json installer, the transcript scanner, the island queue, the socket server with the
-real hook script, and `ClaudeUsageModule`'s approvals/questions (fake server and notch, never
-`start(context:)`). Anything touching Claude Code paths uses the `.temporaryHome` trait (the
-installer refuses the real home under tests); settings use a `UserDefaults` suite in that
-folder, never the app's own defaults. Add a test with every change to those areas; UI and
-hardware (Bluetooth, EventKit, media) are still verified by running the app (below).
+Tests live in `NotchinhoTests/` (Swift Testing, hosted in the app, which skips its normal
+startup and menu-bar icon under tests). They cover hook-event parsing and approval summaries,
+the settings.json installer, the transcript scanner, the island queue, the socket server with
+the real hook script, presence, the battery islands, and `ClaudeUsageModule`'s approvals/questions (fake
+server and notch, never `start(context:)`). Anything touching Claude Code paths uses the
+`.temporaryHome` trait (the installer refuses the real home under tests); settings use a
+`UserDefaults` suite in that folder, never the app's own defaults. Add a test with every change
+to those areas; UI and hardware (Bluetooth, EventKit, media) are still verified by running the
+app (below).
 
 ## Layout
 
@@ -50,8 +51,9 @@ Config/                  Signing.xcconfig (ad-hoc by default, bundle ID) + optio
                          (gitignored, personal Team ID — never commit it)
 Notchinho/
   App/                   entry point, menu-bar menu, AppDelegate
-  Notch/                 NSPanel per display, geometry (NSScreen+Notch), view model, NotchManager
-  Islands/               Island model and the priority queue
+  Notch/                 NSPanel per display, geometry (NSScreen+Notch), view model, NotchManager,
+                         PresenceMonitor (asleep / displays off / locked)
+  Islands/               Island model and the priority queue (held while nobody is at the Mac)
   Modules/NotchModule.swift   protocol, ModuleContext, ModuleRegistry (module list + order)
   Modules/<Name>/        one folder per module
   Views/                 NotchView (shape, ears, islands), HomeView (open panel, card style)
@@ -124,7 +126,8 @@ requires an explicit migration and a CHANGELOG entry:
    swift -e 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("com.silash00.Notchinho.debug"), object: "island", userInfo: nil, deliverImmediately: true)'
    ```
    Commands: `island`, `toggle`, `hover-enter`, `hover-leave`, `settings`, `media-demo`,
-   `media-pause`, `media-clear`, `battery:<pct>:<0|1>`.
+   `media-pause`, `media-clear`, `battery:<pct>:<0|1>`, `away` / `back` (pretend the session
+   is locked / unlocked).
 5. UI changed? `make demo` and look at `docs/images/`.
 
 ## Adding a module

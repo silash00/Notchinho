@@ -9,13 +9,24 @@ final class BatteryModule: NotchModule {
     let name = "Battery"
     let symbol = "battery.75percent"
 
-    let settings = BatterySettings()
+    let settings: BatterySettings
     private(set) var status: BatteryStatus?
 
     @ObservationIgnored private var context: ModuleContext?
     @ObservationIgnored private var runLoopSource: CFRunLoopSource?
     @ObservationIgnored private var announcedFull = false
     @ObservationIgnored private var announcedLow = false
+
+    /// Charger islands replace each other, so a burst of plug changes shows only the last:
+    /// charging with the lid closed, macOS flips between AC and battery on every dark wake.
+    private static let chargerIslandKey = "battery.charger"
+    /// Charger and full-charge islands that waited longer than this (e.g. while the Mac was
+    /// locked) are old news: the card shows the state.
+    private static let newsLifetime: TimeInterval = 60
+
+    init(settings: BatterySettings = BatterySettings()) {
+        self.settings = settings
+    }
 
     var isAvailable: Bool { BatteryStatus.current() != nil }
 
@@ -25,10 +36,7 @@ final class BatteryModule: NotchModule {
         // Don't announce a full charge the Mac already had, but do warn if it starts low.
         announcedFull = status.map { $0.isPluggedIn && $0.isFull } ?? false
         announcedLow = false
-        if let status, !status.isPluggedIn, status.percent <= settings.lowThreshold, settings.notifyLow {
-            announcedLow = true
-            context.showIsland(lowBatteryIsland(status))
-        }
+        if let status { checkLow(status) }
 
         let pointer = Unmanaged.passUnretained(self).toOpaque()
         let callback: IOPowerSourceCallbackType = { pointer in
@@ -71,31 +79,51 @@ final class BatteryModule: NotchModule {
 
         if new.isPluggedIn != old.isPluggedIn, settings.notifyCharger {
             let subtitle = ["\(new.percent)%", new.timeText].compactMap { $0 }.joined(separator: " · ")
+            var island: Island
             if !new.isPluggedIn {
-                context.showIsland(Island(symbol: new.symbol, tint: .white, title: "On battery", subtitle: subtitle))
+                island = Island(symbol: new.symbol, tint: .white, title: "On battery", subtitle: subtitle)
             } else if new.isCharging {
-                context.showIsland(Island(symbol: "bolt.fill", tint: .green, title: "Charging", subtitle: subtitle))
+                island = Island(symbol: "bolt.fill", tint: .green, title: "Charging", subtitle: subtitle)
             } else {
                 // On power but not charging: full, held by Optimized Charging, or a weak charger.
-                context.showIsland(Island(symbol: "powerplug.fill", tint: .green, title: "Plugged in", subtitle: subtitle))
+                island = Island(symbol: "powerplug.fill", tint: .green, title: "Plugged in", subtitle: subtitle)
             }
+            island.replaceKey = Self.chargerIslandKey
+            island.expiresAt = Date().addingTimeInterval(Self.newsLifetime)
+            context.showIsland(island)
         }
 
         if new.isPluggedIn {
             announcedLow = false
             if new.isFull, !announcedFull, settings.notifyFull {
                 announcedFull = true
-                context.showIsland(Island(symbol: "battery.100percent.bolt", tint: .green,
-                                          title: "Fully charged", subtitle: "You can unplug your Mac"))
+                var island = Island(symbol: "battery.100percent.bolt", tint: .green,
+                                    title: "Fully charged", subtitle: "You can unplug your Mac")
+                island.expiresAt = Date().addingTimeInterval(Self.newsLifetime)
+                context.showIsland(island)
             }
         } else {
             announcedFull = false
-            if new.percent <= settings.lowThreshold, !announcedLow, settings.notifyLow {
-                announcedLow = true
-                context.showIsland(lowBatteryIsland(new))
-            }
+            checkLow(new)
         }
     }
+
+    /// Warns once per discharge. No expiry: if nobody is at the Mac, it waits for them.
+    private func checkLow(_ status: BatteryStatus) {
+        guard let context, !status.isPluggedIn, status.percent <= settings.lowThreshold,
+              !announcedLow, settings.notifyLow else { return }
+        announcedLow = true
+        context.showIsland(lowBatteryIsland(status))
+    }
+
+    #if DEBUG
+    /// Wires a fake context and a starting status without IOKit or notifications.
+    func attachForTesting(context: ModuleContext, status: BatteryStatus) {
+        self.context = context
+        self.status = status
+        announcedFull = status.isPluggedIn && status.isFull
+    }
+    #endif
 
     private func lowBatteryIsland(_ status: BatteryStatus) -> Island {
         Island(symbol: "battery.25percent", tint: .red, title: "Low battery",
@@ -107,7 +135,7 @@ final class BatteryModule: NotchModule {
 @MainActor
 @Observable
 final class BatterySettings {
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
 
     var notifyCharger: Bool { didSet { defaults.set(notifyCharger, forKey: Key.charger) } }
     var notifyFull: Bool { didSet { defaults.set(notifyFull, forKey: Key.full) } }
@@ -121,7 +149,8 @@ final class BatterySettings {
         static let threshold = "battery.lowThreshold"
     }
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         defaults.register(defaults: [Key.charger: true, Key.full: true, Key.low: true, Key.threshold: 20])
         notifyCharger = defaults.bool(forKey: Key.charger)
         notifyFull = defaults.bool(forKey: Key.full)

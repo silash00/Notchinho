@@ -297,8 +297,11 @@ final class ClaudeUsageModule: NotchModule {
     }
 
     /// Shows a session island; clicking it brings the session's terminal to the front.
+    /// One per project: a newer one replaces it, so coming back after a while shows each
+    /// project's latest state instead of every turn that finished meanwhile.
     private func show(_ island: Island, for session: AgentSession, sound: Sound?) {
         var island = island
+        island.replaceKey = "claude.session.\(session.project)"
         if session.terminalPID != nil {
             let islandID = island.id
             let sessionID = session.id
@@ -530,7 +533,8 @@ final class ClaudeUsageModule: NotchModule {
     }
 
     private func play(_ sound: Sound) {
-        guard settings.sounds else { return }
+        // Nobody at the Mac: the island waits for them, the sound would play to an empty room.
+        guard settings.sounds, context?.isUserAway() != true else { return }
         NSSound(named: NSSound.Name(sound.rawValue))?.play()
     }
 

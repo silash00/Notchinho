@@ -4,6 +4,14 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
+### Corrigido
+
+- Ilhas não aparecem mais para ninguém: com o Mac dormindo, a tela apagada ou a sessão bloqueada, elas esperam você voltar, e as que perderam o sentido nesse tempo são descartadas.
+  - Bateria: carregando com a tampa fechada, o macOS alterna entre carregador e bateria a cada despertar em segundo plano, e ao desbloquear apareciam várias ilhas de carga seguidas (64%, 68%…). Agora fica só a mais recente, e só se tiver menos de 1 minuto; "Fully charged" também vale por 1 minuto. O aviso de bateria fraca espera o tempo que for preciso.
+  - Calendar: o aviso de reunião disparado com o Mac bloqueado não se perde mais; ele aparece quando você volta, se a reunião ainda não começou.
+  - Claude Code: ao voltar, aparece só o estado mais recente de cada projeto (terminou, esperando ou parou), não uma ilha por turno. Os sons não tocam enquanto ninguém está no Mac.
+  - Now Playing e AirPods: ilhas de troca de faixa, conexão e estojo aberto que esperaram demais na fila são descartadas.
+
 ## [0.2.0] - 2026-12-13
 
 ### Adicionado

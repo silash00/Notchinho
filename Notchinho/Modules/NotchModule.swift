@@ -62,6 +62,9 @@ struct ModuleContext {
     let clearLiveActivity: (String) -> Void
     /// Closes the open notch (e.g. after launching an app from it).
     let closePanel: () -> Void
+    /// True while nobody can see the notch (asleep, displays off, locked). Islands wait for
+    /// the user's return on their own; this is for what can't wait, like sounds.
+    var isUserAway: () -> Bool = { false }
 }
 
 /// What the notch offers the registry; `owner` is the posting module's id.
@@ -74,6 +77,7 @@ struct ModuleHost {
     /// Dismisses the islands and clears the live activities a module left behind.
     let removeAll: (_ owner: String) -> Void
     let closePanel: () -> Void
+    let isUserAway: () -> Bool
 }
 
 /// Owns every module and starts the ones that are available and enabled.
@@ -197,7 +201,8 @@ final class ModuleRegistry {
             dismissIsland: host.dismissIsland,
             showLiveActivity: { activity, priority in host.showLiveActivity(activity, priority, owner) },
             clearLiveActivity: host.clearLiveActivity,
-            closePanel: host.closePanel
+            closePanel: host.closePanel,
+            isUserAway: host.isUserAway
         )
     }
 }

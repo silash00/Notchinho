@@ -4,7 +4,8 @@ import Foundation
 ///
 /// A higher-priority island displaces the one showing, which goes back to the head of the
 /// queue (with the time it had left), so an approval never waits behind a track change.
-/// The auto-dismiss countdown waits while the pointer is on the notch.
+/// The auto-dismiss countdown waits while the pointer is on the notch, and nothing shows
+/// while the queue is held (nobody at the Mac); islands that expire meanwhile are dropped.
 @MainActor
 final class IslandQueue {
     private(set) var current: Island?
@@ -33,6 +34,23 @@ final class IslandQueue {
         }
     }
 
+    /// True while nobody can see the notch (asleep, displays off, locked). The showing island
+    /// goes back to the queue with the time it had left, so nothing runs out unseen.
+    var isHeld = false {
+        didSet {
+            guard isHeld != oldValue else { return }
+            if isHeld, current != nil {
+                displaceCurrent()
+                onChange?(nil)
+            } else if !isHeld {
+                presentNextIfPossible()
+            }
+        }
+    }
+
+    /// Current time, replaceable in tests.
+    var now: () -> Date = Date.init
+
     func enqueue(_ island: Island) {
         if let key = island.replaceKey {
             pending.removeAll { $0.replaceKey == key }
@@ -48,7 +66,9 @@ final class IslandQueue {
     /// Shows the next island if nothing is showing, or if the next one outranks what is.
     /// Also called when the notch closes, so an approval that arrived meanwhile goes first.
     func presentNextIfPossible() {
-        guard canPresent(), let next = pending.first else { return }
+        let date = now()
+        pending.removeAll { $0.expiresAt.map { $0 <= date } ?? false }
+        guard !isHeld, canPresent(), let next = pending.first else { return }
         if let current {
             guard next.priority > current.priority else { return }
             displaceCurrent()

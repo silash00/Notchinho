@@ -108,7 +108,9 @@ final class MediaModule: NotchModule {
             title: track.title,
             subtitle: [track.artist, track.album].compactMap { $0 }.joined(separator: " — "),
             duration: 3,
-            replaceKey: "media.track"
+            replaceKey: "media.track",
+            // Held behind an approval or while nobody was at the Mac, the song may be over.
+            expiresAt: Date().addingTimeInterval(10)
         ))
     }
 
