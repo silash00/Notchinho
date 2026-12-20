@@ -4,6 +4,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
+## [0.2.2] - 2026-12-19
+
 ### Corrigido
 
 - Espelhando a tela (numa TV, por exemplo), o notch aparecia também na imagem espelhada. Agora ele some enquanto a tela estiver espelhada e volta quando o espelhamento termina.
@@ -90,7 +92,8 @@ Primeira versão pública.
 - `make install`, `make demo` e CI no GitHub Actions.
 - `AGENTS.md`, `CLAUDE.md` e a skill `new-module` (com template) para desenvolver com agentes de IA.
 
-[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.2.1...HEAD
+[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/silash00/Notchinho/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/silash00/Notchinho/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/silash00/Notchinho/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/silash00/Notchinho/compare/v0.1.0...v0.1.1
