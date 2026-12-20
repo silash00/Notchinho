@@ -53,7 +53,8 @@ private struct GeneralSettingsView: View {
                             .frame(width: 56, alignment: .trailing)
                     }
                 }
-                Toggle("Show on all displays", isOn: $settings.showOnAllDisplays)
+                // Never on a mirrored display: everything drawn there would show on the TV too.
+                Toggle("Also show on external displays", isOn: $settings.showOnAllDisplays)
             }
 
             Section("Islands") {

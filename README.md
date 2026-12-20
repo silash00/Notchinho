@@ -31,7 +31,7 @@ O Notchinho fica na barra de menu e usa o espaço em volta do notch da câmera:
 - **Ilhas** surgem do notch para avisos rápidos: música nova, reunião começando, AirPods conectados, um agente do Claude Code pedindo aprovação. Elas fecham sozinhas e pausam enquanto o mouse está em cima.
 - **"Orelhas"** ao lado do notch mostram atividades em andamento: a capa do álbum enquanto a música toca, ou um agente do Claude Code trabalhando.
 
-Em Macs sem notch, o app desenha um notch virtual no topo da tela.
+Em Macs sem notch, o app desenha um notch virtual no topo da tela. Em Macs com notch, ele fica só na tela do notch: com a tampa fechada ou a tela espelhada (numa TV, por exemplo), ele some até o notch voltar.
 
 **Ilhas:** avisos que surgem do notch e fecham sozinhos.
 

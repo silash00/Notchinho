@@ -24,6 +24,8 @@ protocol NotchModule: AnyObject {
     func makeSettings() -> AnyView?
     /// Small view placed in the open notch's header row (takes no extra height).
     func makeHeaderAccessory() -> AnyView?
+    /// The notch disappeared from every display (lid closed, mirroring started) or came back.
+    func notchVisibilityChanged(isShown: Bool)
 }
 
 /// How much of a row a card takes. Non-full cards share a row with the next one,
@@ -47,6 +49,7 @@ extension NotchModule {
     func makeCard() -> AnyView? { nil }
     func makeSettings() -> AnyView? { nil }
     func makeHeaderAccessory() -> AnyView? { nil }
+    func notchVisibilityChanged(isShown: Bool) {}
 }
 
 /// What a running module can do with the notch. Each module gets its own context, which
@@ -65,6 +68,9 @@ struct ModuleContext {
     /// True while nobody can see the notch (asleep, displays off, locked). Islands wait for
     /// the user's return on their own; this is for what can't wait, like sounds.
     var isUserAway: () -> Bool = { false }
+    /// False while no display shows the notch (lid closed, mirrored to a TV): the user may be
+    /// right there, so what needs an answer goes elsewhere (e.g. the terminal).
+    var isNotchShown: () -> Bool = { true }
 }
 
 /// What the notch offers the registry; `owner` is the posting module's id.
@@ -78,6 +84,7 @@ struct ModuleHost {
     let removeAll: (_ owner: String) -> Void
     let closePanel: () -> Void
     let isUserAway: () -> Bool
+    let isNotchShown: () -> Bool
 }
 
 /// Owns every module and starts the ones that are available and enabled.
@@ -161,6 +168,10 @@ final class ModuleRegistry {
         sync()
     }
 
+    func notchVisibilityChanged(isShown: Bool) {
+        activeModules.forEach { $0.notchVisibilityChanged(isShown: isShown) }
+    }
+
     /// Stops every running module (app quitting).
     func stopAll() {
         for module in modules where running.contains(module.id) {
@@ -202,7 +213,8 @@ final class ModuleRegistry {
             showLiveActivity: { activity, priority in host.showLiveActivity(activity, priority, owner) },
             clearLiveActivity: host.clearLiveActivity,
             closePanel: host.closePanel,
-            isUserAway: host.isUserAway
+            isUserAway: host.isUserAway,
+            isNotchShown: host.isNotchShown
         )
     }
 }

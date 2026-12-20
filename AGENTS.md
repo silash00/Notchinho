@@ -33,12 +33,12 @@ Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed;
 Tests live in `NotchinhoTests/` (Swift Testing, hosted in the app, which skips its normal
 startup and menu-bar icon under tests). They cover hook-event parsing and approval summaries,
 the settings.json installer, the transcript scanner, the island queue, the socket server with
-the real hook script, presence, the battery islands, and `ClaudeUsageModule`'s approvals/questions (fake
-server and notch, never `start(context:)`). Anything touching Claude Code paths uses the
-`.temporaryHome` trait (the installer refuses the real home under tests); settings use a
-`UserDefaults` suite in that folder, never the app's own defaults. Add a test with every change
-to those areas; UI and hardware (Bluetooth, EventKit, media) are still verified by running the
-app (below).
+the real hook script, presence, the display layout, the battery islands, and
+`ClaudeUsageModule`'s approvals/questions (fake server and notch, never `start(context:)`).
+Anything touching Claude Code paths uses the `.temporaryHome` trait (the installer refuses the
+real home under tests); settings use a `UserDefaults` suite in that folder, never the app's own
+defaults. Add a test with every change to those areas; UI and hardware (Bluetooth, EventKit,
+media) are still verified by running the app (below).
 
 ## Layout
 
@@ -52,6 +52,7 @@ Config/                  Signing.xcconfig (ad-hoc by default, bundle ID) + optio
 Notchinho/
   App/                   entry point, menu-bar menu, AppDelegate
   Notch/                 NSPanel per display, geometry (NSScreen+Notch), view model, NotchManager,
+                         DisplayLayout (which displays get the notch: never mirrored ones),
                          PresenceMonitor (asleep / displays off / locked)
   Islands/               Island model and the priority queue (held while nobody is at the Mac)
   Modules/NotchModule.swift   protocol, ModuleContext, ModuleRegistry (module list + order)
@@ -83,7 +84,7 @@ requires an explicit migration and a CHANGELOG entry:
 - **Module ids** (`apps`, `media`, `battery`, `claude-usage`, `calendar`, `weather`, `airpods`,
   `markets`): stored in `disabledModules`.
 - **UserDefaults keys**: `openDelay`, `islandDuration`, `showOnAllDisplays`, `disabledModules`,
-  `didShowWelcome`, and every module key, which is prefixed with the module name
+  `didShowWelcome`, `macHasNotch`, and every module key, which is prefixed with the module name
   (`battery.lowThreshold`, `weather.city`, `apps.favorites`, `claude.*`…).
 - **Paths**: `~/Library/Application Support/Notchinho/` (`claude-hook.sh`, `claude.sock`).
 - **Claude Code hook protocol**: the script sends `EVENT <name> <base64 JSON>\n` over the Unix

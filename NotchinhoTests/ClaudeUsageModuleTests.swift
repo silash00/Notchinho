@@ -20,15 +20,19 @@ private final class FakeHookServer: ClaudeHookReplying {
 private final class FakeNotch {
     private(set) var islands: [Island] = []
     private(set) var liveActivity: LiveActivity?
+    /// False as with the lid closed or the display mirrored to a TV.
+    var isShown = true
 
     var context: ModuleContext {
-        ModuleContext(
+        var context = ModuleContext(
             showIsland: { [unowned self] in islands.append($0) },
             dismissIsland: { [unowned self] id in islands.removeAll { $0.id == id } },
             showLiveActivity: { [unowned self] activity, _ in liveActivity = activity },
             clearLiveActivity: { [unowned self] _ in liveActivity = nil },
             closePanel: {}
         )
+        context.isNotchShown = { [unowned self] in isShown }
+        return context
     }
 
     /// Clicks a button of the island showing it, as the user would.
@@ -130,6 +134,30 @@ struct ClaudeUsageModuleTests {
         module.answer(1, allow: true, islandID: islandID)
         module.answer(1, allow: false, islandID: islandID) // a second click
         #expect(server.replies.count == 1)
+    }
+
+    /// Lid closed or mirrored to a TV: nobody would see the prompt, and Claude Code would wait
+    /// minutes for an answer.
+    @Test func promptsGoToTheTerminalWhenTheNotchIsHidden() throws {
+        notch.isShown = false
+        try requestApproval(channel: 1)
+        try askQuestion(channel: 2)
+        #expect(try reply(on: 1) == nil)
+        #expect(try reply(on: 2) == nil)
+        #expect(notch.islands.isEmpty)
+        #expect(module.approvals.isEmpty && module.questions.isEmpty)
+    }
+
+    @Test func waitingPromptsGoToTheTerminalWhenTheNotchGoesAway() throws {
+        try requestApproval(channel: 1)
+        try askQuestion(channel: 2)
+        module.notchVisibilityChanged(isShown: true)
+        #expect(server.replies.isEmpty, "coming back changes nothing")
+        module.notchVisibilityChanged(isShown: false)
+        #expect(try reply(on: 1) == nil)
+        #expect(try reply(on: 2) == nil)
+        #expect(notch.islands.isEmpty, "their islands are gone")
+        #expect(module.approvals.isEmpty && module.questions.isEmpty)
     }
 
     @Test func approvalsThatCantBeShownGoToTheTerminal() throws {

@@ -47,8 +47,8 @@ final class NotchManager {
             }
         }
         islands.defaultDuration = { AppSettings.shared.islandDuration }
-        presence.onChange = { [weak self] away in
-            self?.islands.isHeld = away
+        presence.onChange = { [weak self] _ in
+            self?.updateHold()
         }
         presence.start()
         AppSettings.shared.onDisplaysChanged = { [weak self] in
@@ -91,6 +91,9 @@ final class NotchManager {
             },
             isUserAway: { [weak self] in
                 self?.presence.isAway ?? false
+            },
+            isNotchShown: { [weak self] in
+                self?.isNotchShown ?? false
             }
         ))
 
@@ -165,25 +168,39 @@ final class NotchManager {
 
     // MARK: - Displays
 
+    /// What a display looks like to the layout, plus its geometry: a notification that
+    /// changes none of it is ignored. (Mirroring with "optimize for" the built-in display
+    /// keeps its id and frame, so `isMirrored` is part of it.)
     private struct DisplaySignature: Equatable {
-        let id: CGDirectDisplayID
+        let display: DisplayLayout.Display
         let frame: CGRect
         let closedSize: CGSize
     }
 
-    /// The display with a physical notch, else the one with the menu bar (`screens[0]`).
-    /// Not `NSScreen.main`: that follows the key window, e.g. the Settings window.
-    private static var primaryScreen: NSScreen? {
-        NSScreen.screens.first(where: \.hasNotch) ?? NSScreen.screens.first
+    /// False while no display may show the notch (lid closed, mirrored to a TV).
+    private var isNotchShown: Bool { primary != nil }
+    /// What modules were last told, so they hear about a change once.
+    private var reportedNotchShown = true
+
+    /// Islands wait while nobody is at the Mac, and while the notch isn't shown: the user is
+    /// there but couldn't see them.
+    private func updateHold() {
+        islands.isHeld = presence.isAway || !isNotchShown
     }
 
     private var primary: NotchWindowController? {
         primaryID.flatMap { controllers[$0] }
     }
 
+    /// In `NSScreen.screens` order: the menu-bar display first. Not `NSScreen.main`, which
+    /// follows the key window (e.g. the Settings window).
     private static func currentDisplaySignature() -> [DisplaySignature] {
         NSScreen.screens.compactMap { screen in
-            screen.displayID.map { DisplaySignature(id: $0, frame: screen.frame, closedSize: screen.closedNotchSize) }
+            screen.displayID.map {
+                DisplaySignature(display: DisplayLayout.Display(id: $0, hasNotch: screen.hasNotch,
+                                                                isMirrored: CGDisplayIsInMirrorSet($0) != 0),
+                                 frame: screen.frame, closedSize: screen.closedNotchSize)
+            }
         }
     }
 
@@ -208,13 +225,16 @@ final class NotchManager {
         controllers.removeAll()
         displaySignature = Self.currentDisplaySignature()
 
-        let primaryScreen = Self.primaryScreen
-        primaryID = primaryScreen?.displayID
-        let screens = AppSettings.shared.showOnAllDisplays ? NSScreen.screens : [primaryScreen].compactMap { $0 }
-        for screen in screens {
-            guard let id = screen.displayID else { continue }
+        let displays = displaySignature.map(\.display)
+        if displays.contains(where: \.hasNotch) { AppSettings.shared.macHasNotch = true }
+        let layout = DisplayLayout(displays: displays, showOnAllDisplays: AppSettings.shared.showOnAllDisplays,
+                                   macHasNotch: AppSettings.shared.macHasNotch)
+        primaryID = layout.primary
+        for screen in NSScreen.screens {
+            guard let id = screen.displayID, layout.shown.contains(id) else { continue }
             controllers[id] = NotchWindowController(screen: screen)
         }
+        notchLog.notice("displays: notch on \(layout.shown.count, privacy: .public) of \(displays.count, privacy: .public)")
 
         if let primary {
             primary.onHoverChange = { [weak self] hovering in
@@ -229,6 +249,11 @@ final class NotchManager {
         }
         // The new windows start closed and not hovered: release anything that was waiting.
         islands.isPaused = false
+        updateHold()
         islands.presentNextIfPossible()
+        if isNotchShown != reportedNotchShown {
+            reportedNotchShown = isNotchShown
+            ModuleRegistry.shared.notchVisibilityChanged(isShown: isNotchShown)
+        }
     }
 }

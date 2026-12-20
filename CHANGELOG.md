@@ -4,6 +4,13 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
+### Corrigido
+
+- Espelhando a tela (numa TV, por exemplo), o notch aparecia também na imagem espelhada. Agora ele some enquanto a tela estiver espelhada e volta quando o espelhamento termina.
+- Num Mac com notch e a tampa fechada, não aparece mais um notch virtual no monitor externo.
+- **Show on all displays** agora se chama **Also show on external displays** e vem desligado: o notch fica só na tela que tem o notch. Quem ligou a opção em Settings continua com ela ligada (nunca numa tela espelhada).
+- Sem notch visível (tampa fechada ou tela espelhada), as aprovações e perguntas do Claude Code são feitas no terminal, em vez de esperar uma resposta que ninguém vê, e as ilhas esperam o notch voltar.
+
 ## [0.2.1] - 2026-12-16
 
 ### Corrigido

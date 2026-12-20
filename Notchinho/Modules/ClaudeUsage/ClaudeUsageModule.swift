@@ -84,10 +84,7 @@ final class ClaudeUsageModule: NotchModule {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
         }
         activationObserver = nil
-        for channel in pendingChannels {
-            server?.reply(to: channel, with: nil)
-            forgetPending(channel)
-        }
+        handPendingToTerminal()
         server?.stop()
         server = nil
         context?.clearLiveActivity(id)
@@ -314,11 +311,22 @@ final class ClaudeUsageModule: NotchModule {
         if let sound { play(sound) }
     }
 
+    /// With the lid closed or the display mirrored, nobody would see a prompt in the notch and
+    /// Claude Code would wait minutes for it: it asks in the terminal instead.
+    private var notchShown: Bool { context?.isNotchShown() ?? true }
+
+    /// Prompts already waiting when the notch went away go to the terminal too.
+    func notchVisibilityChanged(isShown: Bool) {
+        guard !isShown, !pendingChannels.isEmpty else { return }
+        handPendingToTerminal()
+        updateLiveActivity()
+    }
+
     private func requestApproval(_ event: AgentHookEvent, channel: ClaudeHookServer.ReplyChannel, quiet: Bool) {
         // What gets approved must be shown in full: the real command or path, never the
         // agent's own description of it. If it doesn't fit, or the session's terminal is in
         // front, Claude Code asks in the terminal.
-        guard settings.approvalsInNotch, !quiet, let summary = event.approvalSummary else {
+        guard settings.approvalsInNotch, !quiet, notchShown, let summary = event.approvalSummary else {
             server?.reply(to: channel, with: nil)
             return
         }
@@ -375,7 +383,7 @@ final class ClaudeUsageModule: NotchModule {
 
     private func ask(_ event: AgentHookEvent, channel: ClaudeHookServer.ReplyChannel, quiet: Bool) {
         // Questions that don't fit buttons (or with the terminal in front) are asked there.
-        guard settings.questionsInNotch, !quiet, let question = event.question else {
+        guard settings.questionsInNotch, !quiet, notchShown, let question = event.question else {
             server?.reply(to: channel, with: nil)
             return
         }
@@ -450,6 +458,14 @@ final class ClaudeUsageModule: NotchModule {
         guard pendingChannels.contains(channel) else { return }
         forgetPending(channel)
         updateLiveActivity()
+    }
+
+    /// Answers every waiting prompt with "no decision": Claude Code asks in the terminal.
+    private func handPendingToTerminal() {
+        for channel in pendingChannels {
+            server?.reply(to: channel, with: nil)
+            forgetPending(channel)
+        }
     }
 
     /// Removes a pending prompt: its island, its expiry timer and its entry. Replying to the
