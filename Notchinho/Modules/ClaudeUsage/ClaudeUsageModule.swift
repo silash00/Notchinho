@@ -27,16 +27,21 @@ final class ClaudeUsageModule: NotchModule {
     @ObservationIgnored private var lastPlanFetch = Date.distantPast
     @ObservationIgnored private var blockedUntil: Date?
     /// Set when there is no login to read (or the Keychain said no): polling again would only
-    /// fail again, or show the Keychain prompt every few minutes. Cleared by a manual refresh
-    /// or by toggling plan limits.
+    /// fail again, or, if the item doesn't trust `security`, show a Keychain prompt every few
+    /// minutes. Cleared by a manual refresh or by toggling plan limits.
     @ObservationIgnored private var planPaused = false
+    /// A poll and a click can overlap: one fetch at a time, so `security` (and any prompt it
+    /// shows) never runs twice at once.
+    @ObservationIgnored private var fetchingPlan = false
+    @ObservationIgnored private let tokens: ClaudeTokenStore
     @ObservationIgnored private var server: (any ClaudeHookReplying)?
     @ObservationIgnored private var expiryTasks: [ClaudeHookServer.ReplyChannel: Task<Void, Never>] = [:]
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
     @ObservationIgnored private let localScanner = ClaudeLocalUsageScanner()
 
-    init(settings: ClaudeUsageSettings = ClaudeUsageSettings()) {
+    init(settings: ClaudeUsageSettings = ClaudeUsageSettings(), tokens: ClaudeTokenStore = .shared) {
         self.settings = settings
+        self.tokens = tokens
     }
 
     private static let planInterval: TimeInterval = 5 * 60
@@ -89,6 +94,8 @@ final class ClaudeUsageModule: NotchModule {
         server = nil
         context?.clearLiveActivity(id)
         context = nil
+        // Switched off: Claude Code's token doesn't stay in memory.
+        tokens.invalidate()
     }
 
     func makeCard() -> AnyView? { AnyView(ClaudeCard(module: self)) }
@@ -105,6 +112,8 @@ final class ClaudeUsageModule: NotchModule {
 
     /// Plan limits were switched on or off in Settings.
     func planSettingChanged() {
+        // Off: the token doesn't stay in memory. On: read afresh.
+        tokens.invalidate()
         planPaused = false
         blockedUntil = nil
         lastPlanFetch = .distantPast
@@ -597,6 +606,8 @@ final class ClaudeUsageModule: NotchModule {
     private func refreshPlanManually() async {
         guard Date().timeIntervalSince(lastPlanFetch) >= Self.manualPlanInterval else { return }
         planPaused = false
+        // Picks up a new login (signed out, other account) without waiting for the token to expire.
+        tokens.invalidate()
         lastPlanFetch = Date()
         await refreshPlan()
     }
@@ -608,8 +619,16 @@ final class ClaudeUsageModule: NotchModule {
             return
         }
         if let blockedUntil, blockedUntil > Date() { return }
+        guard !fetchingPlan else { return }
+        fetchingPlan = true
+        defer {
+            fetchingPlan = false
+            // Stopped or switched off while the Keychain was being read: that read mustn't
+            // leave the token in memory.
+            if context == nil || !settings.usePlanLimits { tokens.invalidate() }
+        }
         do {
-            let usage = try await ClaudePlanUsageClient.fetch()
+            let usage = try await ClaudePlanUsageClient.fetch(tokens: tokens)
             plan = usage
             planError = nil
             blockedUntil = nil

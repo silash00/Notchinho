@@ -51,13 +51,19 @@ struct ClaudeUsageModuleTests {
     private let server = FakeHookServer()
     private let notch = FakeNotch()
     private let settings: ClaudeUsageSettings
+    /// Claude Code's login, from `/bin/echo` instead of the Keychain.
+    private let tokens: ClaudeTokenStore
     private let module: ClaudeUsageModule
 
     init() throws {
         // A path as suite name keeps the plist in the temporary home, out of ~/Library.
         let defaults = try #require(UserDefaults(suiteName: try temporaryHome().appendingPathComponent("defaults").path))
         settings = ClaudeUsageSettings(defaults: defaults)
-        module = ClaudeUsageModule(settings: settings)
+        let expiry = Int((Date().timeIntervalSince1970 + 3600) * 1000)
+        tokens = ClaudeTokenStore(reader: ClaudeCredentialsReader(
+            executable: URL(fileURLWithPath: "/bin/echo"),
+            arguments: [#"{"claudeAiOauth": {"accessToken": "tok-1", "expiresAt": \#(expiry)}}"#]))
+        module = ClaudeUsageModule(settings: settings, tokens: tokens)
         module.attachForTesting(context: notch.context, server: server)
     }
 
@@ -88,6 +94,21 @@ struct ClaudeUsageModuleTests {
         let replies = server.replies.filter { $0.channel == channel }
         try #require(replies.count == 1, "exactly one reply on channel \(channel), got \(replies.count)")
         return try replies[0].json.map { try #require(try JSONSerialization.jsonObject(with: $0) as? NSDictionary) }
+    }
+
+    // MARK: Plan limits
+
+    @Test func stoppingForgetsTheToken() async throws {
+        _ = try await tokens.read()
+        module.stop()
+        #expect(tokens.kept == nil)
+    }
+
+    @Test func turningPlanLimitsOffForgetsTheToken() async throws {
+        _ = try await tokens.read()
+        settings.usePlanLimits = false
+        module.planSettingChanged()
+        #expect(tokens.kept == nil)
     }
 
     // MARK: Approvals

@@ -4,6 +4,10 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
+### Corrigido
+
+- Claude Code: o macOS pedia a senha do Keychain a cada ~8 h. Ao renovar o login, o Claude Code regrava o item "Claude Code-credentials" e isso apagava o **Always Allow** dado ao Notchinho. Agora o login é lido com o comando `security`, o mesmo que o Claude Code usa e que o item já autoriza, então normalmente não há mais pedido de senha (nem depois de atualizar o Notchinho). O token fica em memória até expirar (ou até desligar o módulo ou **Show plan limits**), em vez de o Keychain ser lido a cada 5 min; um clique no card lê o login de novo. Continua sendo só leitura.
+
 ## [0.2.2] - 2026-12-19
 
 ### Corrigido

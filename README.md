@@ -151,13 +151,14 @@ O macOS pede cada permissão uma vez, quando o módulo correspondente começa a 
 | Calendários | Calendar | Ler os próximos eventos |
 | Localização | Weather | Clima do local atual. Dá para usar uma cidade fixa no lugar |
 | Bluetooth | AirPods | Bateria dos fones e detecção do estojo aberto |
-| Keychain ("Claude Code-credentials") | Claude Code | Ler o login do Claude Code para consultar os limites do plano. Escolha **Always Allow** |
+
+O módulo Claude Code também lê o login do Claude Code (item "Claude Code-credentials" do Keychain) para consultar os limites do plano. A leitura é feita com o comando `security`, o mesmo que o próprio Claude Code usa e que o item normalmente já autoriza, então o macOS não pede senha. Se o item não autorizar o `security`, o macOS pergunta; se você negar, o app para de tentar até você clicar no card. A troca: o macOS não pede uma autorização específica para o Notchinho; a proteção do item é a que o Claude Code definiu ao gravá-lo. Nada é gravado no Keychain, e o token fica só em memória, até expirar, desligar o módulo ou desligar **Show plan limits**.
 
 ### 4. Claude Code
 
 Em **Settings → Modules → Claude Code**:
 
-- **Show plan limits:** mostra o % da sessão e da semana. Usa o login do Claude Code (só leitura) e consulta `api.anthropic.com`.
+- **Show plan limits:** mostra o % da sessão e da semana. Usa o login do Claude Code (só leitura, via `security`) e consulta `api.anthropic.com`. Desligado, o app não toca no Keychain.
 - **Connect to Claude Code:** instala hooks no `~/.claude/settings.json`, com backup em `settings.json.before-notchinho`, para mostrar a atividade dos agentes e permitir aprovar permissões pelo notch. Seus outros hooks não são alterados (o arquivo é regravado em JSON formatado, com as chaves em ordem alfabética; links simbólicos são preservados). Na primeira vez que o Notchinho abre com o Claude Code instalado, ele oferece essa conexão numa ilha, com o botão **Connect**. Abra uma sessão nova do Claude Code depois de conectar.
 
 Os hooks chamam `~/Library/Application Support/Notchinho/claude-hook.sh`, que repassa os eventos ao app por um socket local, acessível só pelo seu usuário. Se o Notchinho estiver fechado, o Claude Code segue normalmente. Uma aprovação não respondida em 5 minutos volta a ser perguntada no terminal, e a ilha some se você responder ou cancelar por lá.

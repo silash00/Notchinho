@@ -39,9 +39,9 @@ targets:
       path: Notchinho/Notchinho.entitlements
       properties:
         # No App Sandbox: the app reads ~/.claude (usage logs) and edits ~/.claude/settings.json
-        # (hooks), runs /usr/bin/perl for the media adapter, reads the Claude Code Keychain item
-        # (another app's) and listens on a Unix socket in Application Support. Hardened runtime
-        # stays on.
+        # (hooks), runs /usr/bin/perl for the media adapter, runs /usr/bin/security to read the
+        # Claude Code Keychain item (another app's) and listens on a Unix socket in Application
+        # Support. Hardened runtime stays on.
         com.apple.security.app-sandbox: false
         # Hardened-runtime resource access
         com.apple.security.personal-information.calendars: true

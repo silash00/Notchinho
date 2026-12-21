@@ -33,12 +33,12 @@ Releases are built by `.github/workflows/release.yml` when a `v*` tag is pushed;
 Tests live in `NotchinhoTests/` (Swift Testing, hosted in the app, which skips its normal
 startup and menu-bar icon under tests). They cover hook-event parsing and approval summaries,
 the settings.json installer, the transcript scanner, the island queue, the socket server with
-the real hook script, presence, the display layout, the battery islands, and
-`ClaudeUsageModule`'s approvals/questions (fake server and notch, never `start(context:)`).
-Anything touching Claude Code paths uses the `.temporaryHome` trait (the installer refuses the
-real home under tests); settings use a `UserDefaults` suite in that folder, never the app's own
-defaults. Add a test with every change to those areas; UI and hardware (Bluetooth, EventKit,
-media) are still verified by running the app (below).
+the real hook script, reading the Claude Code login (fake `security`), presence, the display
+layout, the battery islands, and `ClaudeUsageModule`'s approvals/questions (fake server and
+notch, never `start(context:)`). Anything touching Claude Code paths uses the `.temporaryHome`
+trait (the installer refuses the real home under tests); settings use a `UserDefaults` suite in
+that folder, never the app's own defaults. Add a test with every change to those areas; UI and
+hardware (Bluetooth, EventKit, media) are still verified by running the app (below).
 
 ## Layout
 

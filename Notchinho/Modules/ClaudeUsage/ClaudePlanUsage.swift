@@ -1,5 +1,5 @@
 import Foundation
-import Security
+import os
 
 /// One rate-limit window ("five_hour" session or "seven_day" week).
 struct ClaudeUsageWindow: Sendable, Equatable {
@@ -40,21 +40,28 @@ enum ClaudePlanUsageError: Error, Equatable {
 /// The endpoint is undocumented and may change. The token is only read (never refreshed,
 /// which would rotate Claude Code's credentials) and is only sent to api.anthropic.com.
 enum ClaudePlanUsageClient {
-    private static let keychainService = "Claude Code-credentials"
     private static let endpoint = URL(string: "https://api.anthropic.com/api/oauth/usage")!
     private static let betaHeader = "oauth-2025-04-20"
 
-    static func fetch() async throws(ClaudePlanUsageError) -> ClaudePlanUsage {
-        // Keychain reads can block on a permission prompt, so keep them off the main thread.
+    static func fetch(tokens: ClaudeTokenStore = .shared) async throws(ClaudePlanUsageError) -> ClaudePlanUsage {
+        let kept = tokens.kept
         let token: String
-        do {
-            token = try await Task.detached(priority: .utility) { try readAccessToken() }.value
-        } catch let error as ClaudePlanUsageError {
-            throw error
-        } catch {
-            throw .noCredentials
+        if let kept { token = kept } else { token = try await tokens.read() }
+        do throws(ClaudePlanUsageError) {
+            return try await usage(token: token, tokens: tokens)
+        } catch .unauthorized where kept != nil {
+            // Claude Code may have replaced the kept token (signed in again): try the one in
+            // the Keychain now, once.
+            let fresh = try await tokens.read()
+            guard fresh != token else {
+                tokens.invalidate()
+                throw .unauthorized
+            }
+            return try await usage(token: fresh, tokens: tokens)
         }
+    }
 
+    private static func usage(token: String, tokens: ClaudeTokenStore) async throws(ClaudePlanUsageError) -> ClaudePlanUsage {
         var request = URLRequest(url: endpoint)
         request.timeoutInterval = 20
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -75,6 +82,8 @@ enum ClaudePlanUsageClient {
         case 200:
             return try decode(data)
         case 401, 403:
+            // Revoked or replaced (signed in again): never send it again.
+            tokens.invalidate()
             throw .unauthorized
         case 429:
             let retryAfter = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
@@ -87,38 +96,6 @@ enum ClaudePlanUsageClient {
 
     private static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-    }
-
-    private static func readAccessToken() throws(ClaudePlanUsageError) -> String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        switch status {
-        case errSecSuccess: break
-        case errSecItemNotFound: throw .noCredentials
-        default: throw .keychainDenied
-        }
-        guard let data = item as? Data,
-              let root = try? JSONDecoder().decode(CredentialsFile.self, from: data),
-              let oauth = root.claudeAiOauth,
-              let token = oauth.accessToken, !token.isEmpty else { throw .noCredentials }
-        if let expiresAt = oauth.expiresAt, Date(timeIntervalSince1970: expiresAt / 1000) <= Date() {
-            throw .expired
-        }
-        return token
-    }
-
-    private struct CredentialsFile: Decodable {
-        struct OAuth: Decodable {
-            let accessToken: String?
-            let expiresAt: Double?
-        }
-        let claudeAiOauth: OAuth?
     }
 
     private static func decode(_ data: Data) throws(ClaudePlanUsageError) -> ClaudePlanUsage {
@@ -153,5 +130,159 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {
         nil
+    }
+}
+
+/// Claude Code's login as stored in the Keychain (the parts the usage endpoint needs).
+struct ClaudeCredentials: Sendable {
+    var accessToken: String
+    var expiresAt: Date?
+}
+
+/// Reads Claude Code's login with `/usr/bin/security`, the tool Claude Code itself uses.
+///
+/// Claude Code rewrites its "Claude Code-credentials" item with `security` every time it
+/// refreshes the token (about every 8 h), and that rewrite resets the item's access list to
+/// `security` alone: an "Always Allow" given to Notchinho was dropped each time, and macOS
+/// asked for the password again. Reading through `security` uses the access the item grants
+/// to Claude Code's own tool, so there is normally no prompt. Read-only: nothing is ever written.
+struct ClaudeCredentialsReader: Sendable {
+    var executable = URL(fileURLWithPath: "/usr/bin/security")
+    /// `-w` prints only the secret, so it only ever travels through the stdout pipe.
+    var arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
+    /// Generous on purpose: an item whose access list doesn't include `security` still shows
+    /// a Keychain prompt, and the user may take a while to answer it.
+    var timeout: TimeInterval = 60
+
+    /// `security`'s exit status when the item doesn't exist.
+    private static let itemNotFound: Int32 = 44
+
+    /// Blocks until `security` exits (up to `timeout`): call it on a thread that may wait.
+    func read() throws(ClaudePlanUsageError) -> ClaudeCredentials {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            notchLog.notice("claude login: security didn't launch")
+            throw .keychainDenied
+        }
+
+        // Gives up on a prompt nobody answers. A clean exit that wins the race still counts:
+        // the outcome is judged only by how the process ended.
+        let watchdog = DispatchWorkItem {
+            if process.isRunning { process.terminate() }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: watchdog)
+        // Drain the pipe before waiting: a full pipe would block `security` forever.
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        watchdog.cancel()
+
+        let status = process.terminationStatus
+        guard process.terminationReason == .exit else {
+            notchLog.notice("claude login: security ended by signal \(status, privacy: .public)")
+            throw .keychainDenied
+        }
+        switch status {
+        case 0:
+            return try Self.parse(data)
+        case Self.itemNotFound:
+            throw .noCredentials
+        default:
+            notchLog.notice("claude login: security exited with \(status, privacy: .public)")
+            throw .keychainDenied
+        }
+    }
+
+    static func parse(_ output: Data) throws(ClaudePlanUsageError) -> ClaudeCredentials {
+        struct File: Decodable {
+            struct OAuth: Decodable {
+                let accessToken: String?
+                let expiresAt: Double?
+            }
+            let claudeAiOauth: OAuth?
+        }
+        guard var text = String(data: output, encoding: .utf8) else { throw .noCredentials }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // `security -w` prints the secret as hex when it has any byte outside printable ASCII:
+        // one accented character anywhere in the JSON (an MCP server's name, say) is enough.
+        if !text.hasPrefix("{"), let decoded = Data(hex: text), let json = String(data: decoded, encoding: .utf8) {
+            text = json
+        }
+        guard let file = try? JSONDecoder().decode(File.self, from: Data(text.utf8)),
+              let oauth = file.claudeAiOauth,
+              let token = oauth.accessToken, !token.isEmpty else { throw .noCredentials }
+        // Claude Code stores `expiresAt` in milliseconds.
+        return ClaudeCredentials(accessToken: token,
+                                 expiresAt: oauth.expiresAt.map { Date(timeIntervalSince1970: $0 / 1000) })
+    }
+}
+
+/// Keeps the token in memory until shortly before it expires, so the Keychain is read about
+/// once per token (every ~8 h) instead of on every 5-minute poll.
+final class ClaudeTokenStore: Sendable {
+    static let shared = ClaudeTokenStore(reader: ClaudeCredentialsReader())
+
+    /// A token this close to expiring is read again rather than sent.
+    private static let expiryMargin: TimeInterval = 60
+
+    private let reader: ClaudeCredentialsReader
+    private let cached = OSAllocatedUnfairLock<ClaudeCredentials?>(initialState: nil)
+
+    init(reader: ClaudeCredentialsReader) {
+        self.reader = reader
+    }
+
+    /// The token read earlier, unless it's about to expire.
+    var kept: String? {
+        guard let credentials = cached.withLock({ $0 }), let expiresAt = credentials.expiresAt,
+              expiresAt.addingTimeInterval(-Self.expiryMargin) > Date() else { return nil }
+        return credentials.accessToken
+    }
+
+    /// Reads the Keychain and keeps the token until it expires.
+    func read() async throws(ClaudePlanUsageError) -> String {
+        // `security` can wait on a prompt for up to a minute: block a GCD thread, not one of
+        // Swift's few cooperative ones.
+        let reader = reader
+        let credentials = try await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: Result { () throws(ClaudePlanUsageError) in try reader.read() })
+            }
+        }.get()
+        if let expiresAt = credentials.expiresAt, expiresAt <= Date() {
+            invalidate()
+            throw .expired
+        }
+        // Without an expiry there's no telling when it goes stale: read it every time.
+        cached.withLock { $0 = credentials.expiresAt == nil ? nil : credentials }
+        return credentials.accessToken
+    }
+
+    /// Forgets the token (refused by the server, or the module was switched off): the next
+    /// fetch reads the Keychain again.
+    func invalidate() {
+        cached.withLock { $0 = nil }
+    }
+}
+
+private extension Data {
+    /// Decodes an even-length string of hex digits; nil for anything else.
+    init?(hex: String) {
+        let digits = Array(hex.utf8)
+        guard !digits.isEmpty, digits.count.isMultiple(of: 2) else { return nil }
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(digits.count / 2)
+        for index in stride(from: 0, to: digits.count, by: 2) {
+            guard let byte = UInt8(String(decoding: digits[index...index + 1], as: UTF8.self), radix: 16) else { return nil }
+            bytes.append(byte)
+        }
+        self.init(bytes)
     }
 }
