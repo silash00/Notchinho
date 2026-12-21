@@ -4,6 +4,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
+## [0.2.3] - 2026-12-21
+
 ### Corrigido
 
 - Claude Code: o macOS pedia a senha do Keychain a cada ~8 h. Ao renovar o login, o Claude Code regrava o item "Claude Code-credentials" e isso apagava o **Always Allow** dado ao Notchinho. Agora o login é lido com o comando `security`, o mesmo que o Claude Code usa e que o item já autoriza, então normalmente não há mais pedido de senha (nem depois de atualizar o Notchinho). O token fica em memória até expirar (ou até desligar o módulo ou **Show plan limits**), em vez de o Keychain ser lido a cada 5 min; um clique no card lê o login de novo. Continua sendo só leitura.
@@ -96,7 +98,8 @@ Primeira versão pública.
 - `make install`, `make demo` e CI no GitHub Actions.
 - `AGENTS.md`, `CLAUDE.md` e a skill `new-module` (com template) para desenvolver com agentes de IA.
 
-[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.2.2...HEAD
+[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/silash00/Notchinho/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/silash00/Notchinho/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/silash00/Notchinho/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/silash00/Notchinho/compare/v0.1.1...v0.2.0
