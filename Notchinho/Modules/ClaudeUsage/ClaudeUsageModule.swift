@@ -22,31 +22,44 @@ final class ClaudeUsageModule: NotchModule {
     private(set) var hooksConnected = ClaudeHookInstaller.isInstalled
 
     @ObservationIgnored private var context: ModuleContext?
+    /// Local usage scan and session pruning (the plan has its own scheduler).
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var manualRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var lastPlanFetch = Date.distantPast
-    @ObservationIgnored private var blockedUntil: Date?
-    /// Set when there is no login to read (or the Keychain said no): polling again would only
-    /// fail again, or, if the item doesn't trust `security`, show a Keychain prompt every few
-    /// minutes. Cleared by a manual refresh or by toggling plan limits.
-    @ObservationIgnored private var planPaused = false
-    /// A poll and a click can overlap: one fetch at a time, so `security` (and any prompt it
-    /// shows) never runs twice at once.
-    @ObservationIgnored private var fetchingPlan = false
+    /// Polls the plan API. One run at a time, so `security` (and any Keychain prompt it
+    /// shows) never runs twice at once. Nil until `startPlanPolling()`; running only while
+    /// plan limits are on.
+    @ObservationIgnored private(set) var planScheduler: RefreshScheduler?
     @ObservationIgnored private let tokens: ClaudeTokenStore
+    @ObservationIgnored private let fetchPlan: PlanFetcher
+    @ObservationIgnored private let network: any NetworkStatus
+    @ObservationIgnored private let clock: RefreshClock
     @ObservationIgnored private var server: (any ClaudeHookReplying)?
     @ObservationIgnored private var expiryTasks: [ClaudeHookServer.ReplyChannel: Task<Void, Never>] = [:]
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
     @ObservationIgnored private let localScanner = ClaudeLocalUsageScanner()
 
-    init(settings: ClaudeUsageSettings = ClaudeUsageSettings(), tokens: ClaudeTokenStore = .shared) {
+    typealias PlanFetcher = @Sendable (ClaudeTokenStore) async throws(ClaudePlanUsageError) -> ClaudePlanUsage
+
+    /// Tests pass a fake `fetchPlan`, network and clock: the defaults read the Keychain and
+    /// call the usage API.
+    init(settings: ClaudeUsageSettings = ClaudeUsageSettings(),
+         tokens: ClaudeTokenStore = .shared,
+         fetchPlan: @escaping PlanFetcher = { tokens throws(ClaudePlanUsageError) in
+             try await ClaudePlanUsageClient.fetch(tokens: tokens)
+         },
+         network: any NetworkStatus = NetworkMonitor.shared,
+         clock: RefreshClock = .system) {
         self.settings = settings
         self.tokens = tokens
+        self.fetchPlan = fetchPlan
+        self.network = network
+        self.clock = clock
     }
 
     private static let planInterval: TimeInterval = 5 * 60
-    /// Minimum time between plan fetches asked for by clicking the card.
-    private static let manualPlanInterval: TimeInterval = 30
+    /// Fallback while the login is expired or missing: the Stop hook usually catches the
+    /// refresh much sooner (see `loginMayHaveChanged()`).
+    private static let waitForLoginInterval: TimeInterval = 30 * 60
     private static let tickInterval: TimeInterval = 60
     private static let thresholds = [95.0, 80.0]
     static let accent = Color(red: 0.85, green: 0.47, blue: 0.34)
@@ -71,6 +84,7 @@ final class ClaudeUsageModule: NotchModule {
         startServer()
         observeTerminalActivation()
         offerConnectionOnce()
+        startPlanPolling()
         // Weak between ticks, so the loop never keeps the module alive across the sleep.
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -85,6 +99,8 @@ final class ClaudeUsageModule: NotchModule {
         refreshTask = nil
         manualRefreshTask?.cancel()
         manualRefreshTask = nil
+        planScheduler?.stop()
+        planScheduler = nil
         if let activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
         }
@@ -101,36 +117,54 @@ final class ClaudeUsageModule: NotchModule {
     func makeCard() -> AnyView? { AnyView(ClaudeCard(module: self)) }
     func makeSettings() -> AnyView? { AnyView(ClaudeSettingsView(module: self)) }
 
-    /// Clicking the card. Local totals always refresh; the plan API at most every 30 s.
+    func presenceChanged(isAway: Bool) {
+        planScheduler?.presenceChanged(isAway: isAway)
+    }
+
+    /// Clicking the card. Local totals always refresh; the plan API at most every 30 s (the
+    /// scheduler's trigger gap), which also resumes it after a pause.
     func refreshNow() {
         manualRefreshTask?.cancel()
         manualRefreshTask = Task { [weak self] in
             await self?.refreshLocal()
-            await self?.refreshPlanManually()
         }
+        refreshPlanManually()
     }
 
     /// Plan limits were switched on or off in Settings.
     func planSettingChanged() {
         // Off: the token doesn't stay in memory. On: read afresh.
         tokens.invalidate()
-        planPaused = false
-        blockedUntil = nil
-        lastPlanFetch = .distantPast
         if settings.usePlanLimits {
-            if context != nil { refreshNow() } // not while the module is switched off
+            // Not while the module is switched off (no scheduler then).
+            guard let planScheduler, let context else { return }
+            if planScheduler.isRunning {
+                planScheduler.refreshNow()
+            } else {
+                planScheduler.start(isAway: context.isUserAway())
+            }
         } else {
+            planScheduler?.stop()
             plan = nil
             planError = nil
         }
     }
 
+    /// Creates the plan scheduler and, with plan limits on, starts it. `start(context:)`
+    /// calls it; tests call it after `attachForTesting` (with a fake `fetchPlan`).
+    func startPlanPolling() {
+        guard planScheduler == nil else { return }
+        let scheduler = RefreshScheduler(interval: Self.planInterval, network: network, clock: clock) { [weak self] in
+            await self?.refreshPlan() ?? .paused
+        }
+        planScheduler = scheduler
+        if settings.usePlanLimits {
+            scheduler.start(isAway: context?.isUserAway() ?? false)
+        }
+    }
+
     private func tick() async {
         await refreshLocal()
-        if !planPaused, Date().timeIntervalSince(lastPlanFetch) >= Self.planInterval {
-            lastPlanFetch = Date()
-            await refreshPlan()
-        }
         pruneSessions()
     }
 
@@ -280,6 +314,7 @@ final class ClaudeUsageModule: NotchModule {
                             subtitle: event.lastMessageSnippet),
                      for: session, sound: .finished)
             }
+            loginMayHaveChanged()
         case "StopFailure":
             let error = (event.json["error"] as? String ?? "error").replacingOccurrences(of: "_", with: " ")
             session.status = .failed(error)
@@ -290,6 +325,7 @@ final class ClaudeUsageModule: NotchModule {
                             title: "Claude stopped · \(event.project)", subtitle: error, priority: .high),
                      for: session, sound: .failed)
             }
+            loginMayHaveChanged()
         case "SessionEnd":
             clearPending(for: event.sessionID, agentID: nil, allAgents: true)
             sessions[event.sessionID] = nil
@@ -602,46 +638,91 @@ final class ClaudeUsageModule: NotchModule {
         local = await localScanner.scan()
     }
 
-    /// A click on the card: also retries after a pause, but not more often than every 30 s.
-    private func refreshPlanManually() async {
-        guard Date().timeIntervalSince(lastPlanFetch) >= Self.manualPlanInterval else { return }
-        planPaused = false
-        // Picks up a new login (signed out, other account) without waiting for the token to expire.
+    /// A click on the card: also retries after a pause, but not more often than every 30 s
+    /// (a click within that runs once it's over), and never before a rate limit is over.
+    private func refreshPlanManually() {
+        guard settings.usePlanLimits, let planScheduler else { return }
+        if case .rateLimited(let until) = planError, until > clock.now() { return }
+        // Picks up a new login (signed out, other account) without waiting for the token to
+        // expire. Forgotten now, so the run (even a deferred one) reads the Keychain again.
         tokens.invalidate()
-        lastPlanFetch = Date()
-        await refreshPlan()
+        planScheduler.trigger()
     }
 
-    private func refreshPlan() async {
+    /// A turn ended (`Stop` / `StopFailure`). Claude Code refreshes its login when it talks to
+    /// the API, so by now the Keychain holds a fresh token if ours had expired or was missing:
+    /// fetch again instead of waiting for the 30-minute fallback. Within 30 s of the last
+    /// fetch (say, one on unlock that found the login expired) it fetches once that's over.
+    private func loginMayHaveChanged() {
+        guard settings.usePlanLimits, let planError, Self.waitsForClaudeCode(planError),
+              let planScheduler else { return }
+        // The kept token (if any) is the stale one: the run, even a deferred one, reads the
+        // Keychain again.
+        tokens.invalidate()
+        planScheduler.trigger()
+    }
+
+    /// Errors only Claude Code can fix (by refreshing or creating its login).
+    static func waitsForClaudeCode(_ error: ClaudePlanUsageError) -> Bool {
+        switch error {
+        case .expired, .unauthorized, .noCredentials: true
+        default: false
+        }
+    }
+
+    /// When to fetch the plan again after `result`.
+    static func planOutcome(for result: Result<ClaudePlanUsage, ClaudePlanUsageError>,
+                            now: Date = Date()) -> RefreshOutcome {
+        switch result {
+        case .success:
+            return .success
+        case .failure(let error):
+            switch error {
+            case .network, .badResponse:
+                return .failure
+            case .rateLimited(let until):
+                // Never sooner than a minute, whatever the header said.
+                return .rateLimited(max(until.timeIntervalSince(now), 60))
+            case .expired, .unauthorized, .noCredentials:
+                // Claude Code renews it, usually caught by the Stop hook; this is the fallback.
+                return .retryAfter(waitForLoginInterval)
+            case .keychainDenied:
+                // Asking again would show a Keychain prompt every few minutes: wait for a click.
+                return .paused
+            }
+        }
+    }
+
+    /// The plan scheduler's work.
+    private func refreshPlan() async -> RefreshOutcome {
         guard settings.usePlanLimits else {
             plan = nil
             planError = nil
-            return
+            return .paused
         }
-        if let blockedUntil, blockedUntil > Date() { return }
-        guard !fetchingPlan else { return }
-        fetchingPlan = true
         defer {
-            fetchingPlan = false
             // Stopped or switched off while the Keychain was being read: that read mustn't
             // leave the token in memory.
             if context == nil || !settings.usePlanLimits { tokens.invalidate() }
         }
+        let result: Result<ClaudePlanUsage, ClaudePlanUsageError>
         do {
-            let usage = try await ClaudePlanUsageClient.fetch(tokens: tokens)
+            result = .success(try await fetchPlan(tokens))
+        } catch {
+            result = .failure(error)
+        }
+        // Stopped or switched off meanwhile: show nothing from this run.
+        guard context != nil, settings.usePlanLimits, !Task.isCancelled else { return .failure }
+        switch result {
+        case .success(let usage):
             plan = usage
             planError = nil
-            blockedUntil = nil
             announceThresholds(usage)
-        } catch {
+        case .failure(let error):
             planError = error
-            switch error {
-            case .rateLimited(let until): blockedUntil = until
-            case .keychainDenied, .noCredentials: planPaused = true
-            default: break
-            }
             notchLog.notice("claude usage error \(error.message, privacy: .public)")
         }
+        return Self.planOutcome(for: result, now: clock.now())
     }
 
     private func announceThresholds(_ usage: ClaudePlanUsage) {

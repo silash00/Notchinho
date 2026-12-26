@@ -34,35 +34,34 @@ final class MarketsModule: NotchModule {
     private(set) var lastUpdated: Date?
     private(set) var failed = false
 
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private var manualRefresh: Task<Void, Never>?
-    @ObservationIgnored private var isRefreshing = false
+    @ObservationIgnored private var scheduler: RefreshScheduler?
     private static let interval: TimeInterval = 5 * 60
     private static let endpoint = URL(string: "https://economia.awesomeapi.com.br/json/last/"
         + pairs.map { "\($0.id.prefix(3))-\($0.id.suffix(3))" }.joined(separator: ","))!
 
     func start(context: ModuleContext) {
-        refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refresh()
-                try? await Task.sleep(for: .seconds(Self.interval))
-            }
+        let scheduler = RefreshScheduler(interval: Self.interval) { [weak self] in
+            await self?.refresh() ?? .paused
         }
+        self.scheduler = scheduler
+        scheduler.start(isAway: context.isUserAway())
     }
 
     func stop() {
-        refreshTask?.cancel()
-        refreshTask = nil
-        manualRefresh?.cancel()
-        manualRefresh = nil
+        scheduler?.stop()
+        scheduler = nil
+    }
+
+    func presenceChanged(isAway: Bool) {
+        scheduler?.presenceChanged(isAway: isAway)
     }
 
     func makeCard() -> AnyView? { AnyView(MarketsCard(module: self)) }
 
     /// Card click. Ignored while a request is already in flight (same data anyway).
     func refreshNow() {
-        guard refreshTask != nil, !isRefreshing else { return }
-        manualRefresh = Task { await refresh() }
+        guard let scheduler, !scheduler.isInFlight else { return }
+        scheduler.refreshNow()
     }
 
     private struct Raw: Decodable, Sendable {
@@ -70,13 +69,10 @@ final class MarketsModule: NotchModule {
         let pctChange: String
     }
 
-    private func refresh() async {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
+    private func refresh() async -> RefreshOutcome {
         do {
             let raw = try await JSONFetch.get([String: Raw].self, from: Self.endpoint)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return .failure }
             var updated: [String: Quote] = [:]
             for (key, value) in raw {
                 guard let bid = Double(value.bid), let change = Double(value.pctChange) else { continue }
@@ -85,10 +81,13 @@ final class MarketsModule: NotchModule {
             quotes = updated
             lastUpdated = Date()
             failed = false
+            return .success
         } catch {
-            guard !Task.isCancelled else { return }
+            // Cancelled: stopped, the scheduler ignores this run.
+            guard !Task.isCancelled else { return .failure }
             failed = true // keep showing the last values
             notchLog.notice("markets refresh failed: \(error.localizedDescription, privacy: .public)")
+            return .failure
         }
     }
 }

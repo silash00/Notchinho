@@ -47,8 +47,9 @@ final class NotchManager {
             }
         }
         islands.defaultDuration = { AppSettings.shared.islandDuration }
-        presence.onChange = { [weak self] _ in
+        presence.onChange = { [weak self] isAway in
             self?.updateHold()
+            ModuleRegistry.shared.presenceChanged(isAway: isAway)
         }
         presence.start()
         AppSettings.shared.onDisplaysChanged = { [weak self] in
