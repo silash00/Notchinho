@@ -26,6 +26,9 @@ protocol NotchModule: AnyObject {
     func makeHeaderAccessory() -> AnyView?
     /// The notch disappeared from every display (lid closed, mirroring started) or came back.
     func notchVisibilityChanged(isShown: Bool)
+    /// Nobody can see the notch (asleep, displays off, locked) or someone is back. Network
+    /// modules pass it to their `RefreshScheduler`, so nothing is fetched on dark wakes.
+    func presenceChanged(isAway: Bool)
 }
 
 /// How much of a row a card takes. Non-full cards share a row with the next one,
@@ -50,6 +53,7 @@ extension NotchModule {
     func makeSettings() -> AnyView? { nil }
     func makeHeaderAccessory() -> AnyView? { nil }
     func notchVisibilityChanged(isShown: Bool) {}
+    func presenceChanged(isAway: Bool) {}
 }
 
 /// What a running module can do with the notch. Each module gets its own context, which
@@ -170,6 +174,10 @@ final class ModuleRegistry {
 
     func notchVisibilityChanged(isShown: Bool) {
         activeModules.forEach { $0.notchVisibilityChanged(isShown: isShown) }
+    }
+
+    func presenceChanged(isAway: Bool) {
+        activeModules.forEach { $0.presenceChanged(isAway: isAway) }
     }
 
     /// Stops every running module (app quitting).

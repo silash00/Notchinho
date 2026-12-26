@@ -226,14 +226,26 @@ struct ClaudeCredentialsReader: Sendable {
 
 /// Keeps the token in memory until shortly before it expires, so the Keychain is read about
 /// once per token (every ~8 h) instead of on every 5-minute poll.
+///
+/// Concurrent reads share one run of `security`. A read can't be cancelled (it may sit on a
+/// Keychain prompt for up to a minute), so a fetch abandoned by switching plan limits off and
+/// on again, or the module, would otherwise leave it running while the next one starts a
+/// second and stacks a second prompt.
 final class ClaudeTokenStore: Sendable {
     static let shared = ClaudeTokenStore(reader: ClaudeCredentialsReader())
 
     /// A token this close to expiring is read again rather than sent.
     private static let expiryMargin: TimeInterval = 60
 
+    private struct State: Sendable {
+        var cached: ClaudeCredentials?
+        var inFlight: Task<Result<ClaudeCredentials, ClaudePlanUsageError>, Never>?
+        /// Bumped by `invalidate()`: a read that started before it doesn't keep its token.
+        var generation = 0
+    }
+
     private let reader: ClaudeCredentialsReader
-    private let cached = OSAllocatedUnfairLock<ClaudeCredentials?>(initialState: nil)
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(reader: ClaudeCredentialsReader) {
         self.reader = reader
@@ -241,34 +253,61 @@ final class ClaudeTokenStore: Sendable {
 
     /// The token read earlier, unless it's about to expire.
     var kept: String? {
-        guard let credentials = cached.withLock({ $0 }), let expiresAt = credentials.expiresAt,
+        guard let credentials = state.withLock({ $0.cached }), let expiresAt = credentials.expiresAt,
               expiresAt.addingTimeInterval(-Self.expiryMargin) > Date() else { return nil }
         return credentials.accessToken
     }
 
-    /// Reads the Keychain and keeps the token until it expires.
+    /// Reads the Keychain (or joins the read already running) and keeps the token until it
+    /// expires.
     func read() async throws(ClaudePlanUsageError) -> String {
-        // `security` can wait on a prompt for up to a minute: block a GCD thread, not one of
-        // Swift's few cooperative ones.
         let reader = reader
-        let credentials = try await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: Result { () throws(ClaudePlanUsageError) in try reader.read() })
+        let task = state.withLock { state in
+            // Joined even if it began before `invalidate()`: never two `security` at once.
+            if let inFlight = state.inFlight { return inFlight }
+            let generation = state.generation
+            let task = Task.detached { [self] in
+                // `security` can wait on a prompt for up to a minute: block a GCD thread, not
+                // one of Swift's few cooperative ones.
+                let result = await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async {
+                        continuation.resume(returning: Result { () throws(ClaudePlanUsageError) in try reader.read() })
+                    }
+                }
+                readFinished(result, generation: generation)
+                return result
             }
-        }.get()
-        if let expiresAt = credentials.expiresAt, expiresAt <= Date() {
-            invalidate()
-            throw .expired
+            state.inFlight = task
+            return task
         }
-        // Without an expiry there's no telling when it goes stale: read it every time.
-        cached.withLock { $0 = credentials.expiresAt == nil ? nil : credentials }
+        let credentials = try await task.value.get()
+        if let expiresAt = credentials.expiresAt, expiresAt <= Date() { throw .expired }
         return credentials.accessToken
     }
 
-    /// Forgets the token (refused by the server, or the module was switched off): the next
-    /// fetch reads the Keychain again.
+    private func readFinished(_ result: Result<ClaudeCredentials, ClaudePlanUsageError>, generation: Int) {
+        state.withLock { state in
+            state.inFlight = nil
+            guard case .success(let credentials) = result else { return }
+            if let expiresAt = credentials.expiresAt, expiresAt <= Date() {
+                state.cached = nil // expired: never send it
+                return
+            }
+            // Forgotten while it was being read (switched off, or a new login is expected).
+            guard state.generation == generation else { return }
+            // Without an expiry there's no telling when it goes stale: read it every time.
+            state.cached = credentials.expiresAt == nil ? nil : credentials
+        }
+    }
+
+    /// Forgets the token (refused by the server, the module was switched off, a new login is
+    /// expected): the next fetch reads the Keychain again. A read already running still
+    /// answers whoever is waiting for it, but its token isn't kept.
     func invalidate() {
-        cached.withLock { $0 = nil }
+        state.withLock { state in
+            state.cached = nil
+            state.generation &+= 1
+        }
     }
 }
 

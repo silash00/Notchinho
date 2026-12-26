@@ -32,8 +32,15 @@ doesn't need (settings, islands, polling). Rules that the template already follo
   stored property (observed), helpers are `@ObservationIgnored`.
 - Everything `start(context:)` creates, `stop()` tears down (cancel tasks, remove observers,
   dismiss islands it owns, clear its live activity). Modules are toggled at runtime.
-- Poll in minutes. Network: `URLRequest` with a timeout and `User-Agent: Notchinho (macOS)`;
-  on failure keep the last value and log with `notchLog.notice`.
+- Poll in minutes, through `RefreshScheduler` (never a `while { sleep }` loop): the refresh
+  returns a `RefreshOutcome` — `.success`, `.failure` (transient: retried in seconds, backing
+  off up to the interval), `.retryAfter(seconds)` (a slow fallback, e.g. `interval` for
+  "nothing to look up yet", like no city chosen), `.rateLimited(seconds)` (the server said
+  when: 429) or `.paused` (only when trying again costs something, like a Keychain prompt). A
+  click calls `refreshNow()`. The scheduler waits for the network, skips runs while nobody is
+  at the Mac and catches up when they're back; forward `presenceChanged(isAway:)` to it.
+- Network: `URLRequest` with a timeout and `User-Agent: Notchinho (macOS)`; on failure keep the
+  last value and log with `notchLog.notice`.
 - Never log personal data as `.public`; use `privacy: .private(mask: .hash)`.
 - The card uses `.moduleCardStyle(height: module.cardHeight)` and stays legible at ~180 pt wide.
 - Settings keys: `"<id>.<name>"`, registered defaults in `init`, written in `didSet`.

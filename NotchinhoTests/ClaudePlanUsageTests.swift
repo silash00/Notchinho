@@ -123,6 +123,31 @@ final class ClaudePlanUsageTests {
         #expect(store.kept == nil, "a token in its last minute isn't kept")
     }
 
+    /// A read can't be cancelled (it may wait on a Keychain prompt): one abandoned by
+    /// switching plan limits off and on must not let a second `security` (and prompt) start.
+    @Test func concurrentReadsShareOneSecurityRun() async throws {
+        let store = ClaudeTokenStore(reader: try reader("sleep 1\n" + printing(expiresIn: 3600)))
+        async let first = store.read()
+        async let second = store.read()
+        #expect(try await [first, second] == ["tok-1", "tok-1"])
+        #expect(runs == 1)
+        #expect(store.kept == "tok-1")
+        _ = try await store.read()
+        #expect(runs == 2, "a read after the shared one runs `security` again")
+    }
+
+    @Test func aReadRunningWhenInvalidatedIsNotKept() async throws {
+        let store = ClaudeTokenStore(reader: try reader("sleep 1\n" + printing(expiresIn: 3600)))
+        async let token = store.read()
+        // Let the read start, then forget the token as switching plan limits off does.
+        #expect(await waitUntil { self.runs == 1 })
+        store.invalidate()
+        #expect(try await token == "tok-1", "whoever waits still gets it")
+        #expect(store.kept == nil)
+        _ = try await store.read()
+        #expect(runs == 2, "the next read goes to the Keychain again")
+    }
+
     @Test func failuresAreNotKept() async throws {
         let store = ClaudeTokenStore(reader: try reader("exit 1"))
         await #expect(throws: ClaudePlanUsageError.keychainDenied) { try await store.read() }

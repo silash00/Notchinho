@@ -22,35 +22,46 @@ final class TemplateModule: NotchModule {
     private(set) var failed = false
 
     @ObservationIgnored private var context: ModuleContext?
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    /// Runs `refresh()` every `interval`, retries failures in seconds, waits for the network
+    /// and skips runs while nobody is at the Mac.
+    @ObservationIgnored private var scheduler: RefreshScheduler?
     /// The island this module posted last, so stop() can take it down.
     @ObservationIgnored private var islandID: UUID?
     private static let interval: TimeInterval = 10 * 60 // minutes, not seconds
 
     func start(context: ModuleContext) {
         self.context = context
-        refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refresh()
-                try? await Task.sleep(for: .seconds(Self.interval))
-            }
+        let scheduler = RefreshScheduler(interval: Self.interval) { [weak self] in
+            await self?.refresh() ?? .paused
         }
+        self.scheduler = scheduler
+        scheduler.start(isAway: context.isUserAway())
     }
 
     /// Undo everything start() did: the user can toggle modules at any time.
     func stop() {
-        refreshTask?.cancel()
-        refreshTask = nil
+        scheduler?.stop()
+        scheduler = nil
         if let islandID { context?.dismissIsland(islandID) }
         islandID = nil
         context?.clearLiveActivity(id)
         context = nil
     }
 
+    func presenceChanged(isAway: Bool) {
+        scheduler?.presenceChanged(isAway: isAway)
+    }
+
+    /// Card click (or a settings change): runs now, even after `.paused`.
+    func refreshNow() {
+        scheduler?.refreshNow()
+    }
+
     func makeCard() -> AnyView? { AnyView(TemplateCard(module: self)) }
     func makeSettings() -> AnyView? { AnyView(TemplateSettingsView(settings: settings)) }
 
-    private func refresh() async {
+    /// Tells the scheduler when to run again.
+    private func refresh() async -> RefreshOutcome {
         var request = URLRequest(url: URL(string: "https://example.com/api")!)
         request.timeoutInterval = 15
         request.setValue("Notchinho (macOS)", forHTTPHeaderField: "User-Agent")
@@ -65,9 +76,11 @@ final class TemplateModule: NotchModule {
             }
             value = newValue
             failed = false
+            return .success
         } catch {
             failed = true // keep showing the last value
             notchLog.notice("template refresh failed: \(error.localizedDescription, privacy: .public)")
+            return .failure
         }
     }
 }
@@ -108,6 +121,8 @@ private struct TemplateCard: View {
             }
         }
         .moduleCardStyle(height: module.cardHeight)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: module.refreshNow)
     }
 }
 

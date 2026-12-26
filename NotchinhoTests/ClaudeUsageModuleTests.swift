@@ -320,3 +320,248 @@ struct ClaudeUsageModuleTests {
         #expect(Set(notch.islands.map(\.replaceKey)) == ["claude.session.app"])
     }
 }
+
+/// The plan API as the module sees it: answers from a script (a success once it runs out),
+/// counted. Called off the main actor, like the real client.
+private final class FakePlanAPI: Sendable {
+    static let usage = ClaudePlanUsage(session: ClaudeUsageWindow(percent: 12, resetsAt: nil), week: nil)
+    private let state = Locked<(calls: Int, results: [Result<ClaudePlanUsage, ClaudePlanUsageError>])>((0, []))
+
+    var calls: Int { state.current.calls }
+
+    func answer(_ results: Result<ClaudePlanUsage, ClaudePlanUsageError>...) {
+        state.withValue { $0.results += results }
+    }
+
+    var fetch: ClaudeUsageModule.PlanFetcher {
+        { [self] _ throws(ClaudePlanUsageError) in
+            let result = state.withValue { state in
+                state.calls += 1
+                return state.results.isEmpty ? .success(Self.usage) : state.results.removeFirst()
+            }
+            return try result.get()
+        }
+    }
+}
+
+/// Plan limits polling in the Claude Code module: a fake plan API, network and clock, and
+/// `startPlanPolling()` instead of `start(context:)` (no socket, Keychain or ~/.claude).
+@MainActor
+@Suite("Claude Code plan polling", .temporaryHome, .timeLimit(.minutes(1)))
+struct ClaudePlanPollingTests {
+    private let server = FakeHookServer()
+    private let notch = FakeNotch()
+    private let settings: ClaudeUsageSettings
+    private let tokens: ClaudeTokenStore
+    private let api = FakePlanAPI()
+    private let network = FakeNetwork()
+    private let clock = FakeClock()
+    private let module: ClaudeUsageModule
+
+    init() throws {
+        let defaults = try #require(UserDefaults(suiteName: try temporaryHome().appendingPathComponent("defaults").path))
+        settings = ClaudeUsageSettings(defaults: defaults)
+        let expiry = Int((Date().timeIntervalSince1970 + 3600) * 1000)
+        tokens = ClaudeTokenStore(reader: ClaudeCredentialsReader(
+            executable: URL(fileURLWithPath: "/bin/echo"),
+            arguments: [#"{"claudeAiOauth": {"accessToken": "tok-1", "expiresAt": \#(expiry)}}"#]))
+        module = ClaudeUsageModule(settings: settings, tokens: tokens, fetchPlan: api.fetch,
+                                   network: network, clock: clock.refreshClock)
+        module.attachForTesting(context: notch.context, server: server)
+    }
+
+    private func send(_ name: String) throws {
+        let json: [String: Any] = ["session_id": "s1", "cwd": "/Users/me/Code/app", "error": "server_error"]
+        let event = try #require(AgentHookEvent(name: name, payload: JSONSerialization.data(withJSONObject: json)))
+        module.receiveForTesting(event)
+    }
+
+    private func scheduler() throws -> RefreshScheduler {
+        try #require(module.planScheduler)
+    }
+
+    /// Waits for the fetch in flight (the `calls`-th) to be over.
+    private func fetched(_ calls: Int) async throws {
+        let scheduler = try scheduler()
+        #expect(await waitUntil { api.calls == calls && !scheduler.isInFlight })
+    }
+
+    /// Starts polling; the first fetch gets `first`.
+    private func startPolling(_ first: Result<ClaudePlanUsage, ClaudePlanUsageError>) async throws {
+        api.answer(first)
+        module.startPlanPolling()
+        try await fetched(1)
+    }
+
+    // MARK: Outcome mapping
+
+    @Test func planOutcomeForEveryResult() {
+        let now = Date()
+        let outcome = { ClaudeUsageModule.planOutcome(for: $0, now: now) }
+        #expect(outcome(.success(FakePlanAPI.usage)) == .success)
+        #expect(outcome(.failure(.network)) == .failure)
+        #expect(outcome(.failure(.badResponse(503))) == .failure)
+        #expect(outcome(.failure(.rateLimited(until: now.addingTimeInterval(600)))) == .rateLimited(600))
+        #expect(outcome(.failure(.rateLimited(until: now.addingTimeInterval(10)))) == .rateLimited(60),
+                "never sooner than a minute")
+        #expect(outcome(.failure(.rateLimited(until: now.addingTimeInterval(-30)))) == .rateLimited(60))
+        #expect(outcome(.failure(.expired)) == .retryAfter(30 * 60))
+        #expect(outcome(.failure(.unauthorized)) == .retryAfter(30 * 60))
+        #expect(outcome(.failure(.noCredentials)) == .retryAfter(30 * 60))
+        #expect(outcome(.failure(.keychainDenied)) == .paused)
+    }
+
+    @Test func onlyLoginErrorsWaitForClaudeCode() {
+        let waiting: [ClaudePlanUsageError] = [.expired, .unauthorized, .noCredentials]
+        let others: [ClaudePlanUsageError] = [.keychainDenied, .network, .badResponse(500), .rateLimited(until: Date())]
+        #expect(waiting.allSatisfy(ClaudeUsageModule.waitsForClaudeCode))
+        #expect(!others.contains(where: ClaudeUsageModule.waitsForClaudeCode))
+    }
+
+    // MARK: Polling
+
+    @Test func pollsAtStartAndAfterTheInterval() async throws {
+        try await startPolling(.success(FakePlanAPI.usage))
+        #expect(module.plan == FakePlanAPI.usage)
+        #expect(module.planError == nil)
+        #expect(clock.pendingDelays == [300])
+        clock.advance(by: 300)
+        try await fetched(2)
+        module.stop()
+        #expect(module.planScheduler == nil)
+    }
+
+    @Test func presenceReachesThePlanScheduler() async throws {
+        try await startPolling(.success(FakePlanAPI.usage))
+        module.presenceChanged(isAway: true)
+        #expect(try scheduler().isAway)
+        module.presenceChanged(isAway: false)
+        #expect(try !scheduler().isAway)
+        module.stop()
+    }
+
+    // MARK: Waiting for Claude Code's login
+
+    @Test(arguments: ["Stop", "StopFailure"], [ClaudePlanUsageError.expired, .unauthorized, .noCredentials])
+    func aTurnEndingAfterALoginErrorFetchesAgain(event: String, error: ClaudePlanUsageError) async throws {
+        try await startPolling(.failure(error))
+        #expect(module.planError == error)
+        #expect(try scheduler().nextRun == clock.now.addingTimeInterval(30 * 60), "slow fallback")
+        _ = try await tokens.read()
+        #expect(tokens.kept != nil)
+
+        clock.advance(by: 31)
+        try send(event)
+        #expect(tokens.kept == nil, "the kept token is the stale one: read the Keychain again")
+        #expect(try scheduler().isInFlight)
+        try await fetched(2)
+        #expect(module.plan == FakePlanAPI.usage)
+        #expect(module.planError == nil)
+        module.stop()
+    }
+
+    @Test func turnsEndingInABurstFetchOnce() async throws {
+        try await startPolling(.failure(.expired))
+        clock.advance(by: 31)
+        api.answer(.failure(.expired))
+        try send("Stop")
+        try await fetched(2)
+
+        try send("Stop")
+        try send("StopFailure")
+        try send("Stop")
+        #expect(try !scheduler().isInFlight, "not twice within 30 s")
+        await settle()
+        #expect(api.calls == 2)
+        #expect(clock.pendingDelays == [30], "one fetch, once the 30 s are over")
+
+        clock.advance(by: 30)
+        try await fetched(3)
+        #expect(module.plan == FakePlanAPI.usage)
+        module.stop()
+    }
+
+    /// A turn ends while a fetch is running, and that fetch finds the login still expired
+    /// (it read the Keychain just before Claude Code renewed it): the turn's hint isn't lost.
+    @Test func aTurnEndingDuringAFetchThatFindsTheLoginExpiredFetchesAgain() async throws {
+        try await startPolling(.failure(.expired))
+        clock.advance(by: 31)
+        api.answer(.failure(.expired))
+        try send("Stop") // starts fetch 2
+        #expect(try scheduler().isInFlight)
+        try send("Stop") // during fetch 2
+        try await fetched(2)
+        await settle()
+        #expect(clock.pendingDelays == [30], "30 s after fetch 2, not the 30-minute fallback")
+        clock.advance(by: 30)
+        try await fetched(3)
+        #expect(module.planError == nil)
+        module.stop()
+    }
+
+    /// A fetch on unlock finds the login expired; the turn that ends 20 s later (Claude Code
+    /// refreshed the login meanwhile) still gets the plan, 30 s after that fetch.
+    @Test func aTurnEndingRightAfterAFetchFetchesOnceTheGapPasses() async throws {
+        try await startPolling(.failure(.expired))
+        _ = try await tokens.read()
+        clock.jump(by: 20)
+        try send("Stop")
+        #expect(tokens.kept == nil, "forgotten now, so the deferred fetch reads the Keychain")
+        #expect(try !scheduler().isInFlight)
+        await settle()
+        #expect(clock.pendingDelays == [10], "not the 30-minute fallback")
+        clock.advance(by: 10)
+        try await fetched(2)
+        #expect(module.planError == nil)
+        module.stop()
+    }
+
+    @Test(arguments: [nil, ClaudePlanUsageError.network, .badResponse(500), .keychainDenied,
+                      .rateLimited(until: Date().addingTimeInterval(3600))])
+    func aTurnEndingOtherwiseFetchesNothing(error: ClaudePlanUsageError?) async throws {
+        try await startPolling(error.map { .failure($0) } ?? .success(FakePlanAPI.usage))
+        // Past the trigger gap, but no timer fires (a network error would retry in 15 s).
+        clock.jump(by: 31)
+        try send("Stop")
+        try send("StopFailure")
+        #expect(try !scheduler().isInFlight)
+        await settle()
+        #expect(api.calls == 1)
+        module.stop()
+    }
+
+    // MARK: Settings
+
+    @Test func switchingPlanLimitsOffStopsFetching() async throws {
+        try await startPolling(.failure(.expired))
+        settings.usePlanLimits = false
+        module.planSettingChanged()
+        #expect(module.plan == nil)
+        #expect(module.planError == nil)
+        #expect(try !scheduler().isRunning)
+        #expect(network.observerCount == 0)
+        await settle()
+        #expect(clock.pendingDelays.isEmpty, "its timer was cancelled")
+
+        clock.advance(by: 3600)
+        try send("Stop")
+        await settle()
+        #expect(api.calls == 1)
+
+        settings.usePlanLimits = true
+        module.planSettingChanged()
+        #expect(try scheduler().isRunning)
+        try await fetched(2)
+        #expect(module.plan == FakePlanAPI.usage)
+        module.stop()
+    }
+
+    @Test func planLimitsOffAtStartFetchNothing() async throws {
+        settings.usePlanLimits = false
+        module.startPlanPolling()
+        await settle()
+        #expect(try !scheduler().isRunning)
+        #expect(api.calls == 0)
+        module.stop()
+    }
+}
