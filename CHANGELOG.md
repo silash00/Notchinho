@@ -4,6 +4,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
 
+## [0.2.4] - 2026-12-26
+
 ### Corrigido
 
 - Tempo, Mercados e os limites do plano do Claude ficavam desatualizados depois de ligar o Mac ou de acordá-lo: a primeira tentativa acontecia antes de a rede voltar, falhava, e a próxima só vinha depois de 5 min (30 min no Tempo). Agora eles atualizam assim que a rede volta, tentam de novo em segundos depois de uma falha (15 s, 30 s, 1 min, 2 min…, espaçando até o intervalo normal se a falha continuar) e não fazem requisições com o Mac dormindo, a tela apagada ou a sessão bloqueada.
@@ -103,7 +105,8 @@ Primeira versão pública.
 - `make install`, `make demo` e CI no GitHub Actions.
 - `AGENTS.md`, `CLAUDE.md` e a skill `new-module` (com template) para desenvolver com agentes de IA.
 
-[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.2.3...HEAD
+[Não lançado]: https://github.com/silash00/Notchinho/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/silash00/Notchinho/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/silash00/Notchinho/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/silash00/Notchinho/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/silash00/Notchinho/compare/v0.2.0...v0.2.1
